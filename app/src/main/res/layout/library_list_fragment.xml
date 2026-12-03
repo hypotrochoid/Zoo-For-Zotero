@@ -7,14 +7,13 @@
     android:layout_height="match_parent"
     tools:context=".LibraryActivity.Fragments.LibraryListFragment">
 
-    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-        android:id="@+id/library_swipe_refresh"
+    <!-- pull down to sync; the toolbar's sync icon shows the pull (PullToSyncLayout) -->
+    <com.mickstarify.zooforzotero.LibraryActivity.PullToSyncLayout
+        android:id="@+id/library_pull_to_sync"
         android:layout_width="0dp"
         android:layout_height="match_parent"
         app:layout_constraintEnd_toEndOf="parent"
-        android:layout_marginEnd="8dp"
         app:layout_constraintStart_toStartOf="parent"
-        android:layout_marginStart="8dp"
         android:layout_marginTop="8dp"
         app:layout_constraintTop_toTopOf="parent">
 
@@ -29,18 +28,36 @@
                 android:layout_height="match_parent"
                 android:visibility="visible">
 
+                <!-- 0dp between 32dp margins: wrap_content in a ConstraintLayout ignores
+                     the margins once a line is as wide as the screen; at most 480dp wide,
+                     so a tablet's line stays readable -->
                 <TextView
                     android:id="@+id/textView_Library_label"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginStart="32dp"
                     android:layout_marginTop="96dp"
-                    android:layout_marginEnd="16dp"
-                    android:text="@string/catalog_empty"
-                    android:textAppearance="@style/TextAppearance.AppCompat.Large"
+                    android:layout_marginEnd="32dp"
+                    android:gravity="center"
+                    app:layout_constraintWidth_max="480dp"
+                    android:textAppearance="@style/TextAppearance.AppCompat.Medium"
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintStart_toStartOf="parent"
-                    app:layout_constraintTop_toTopOf="parent" />
+                    app:layout_constraintTop_toTopOf="parent"
+                    tools:text="No items match the filter: to-read." />
+
+                <Button
+                    android:id="@+id/button_clear_filter"
+                    style="@style/Widget.AppCompat.Button.Colored"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/clear_filter"
+                    android:visibility="gone"
+                    app:layout_constraintEnd_toEndOf="parent"
+                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintTop_toBottomOf="@id/textView_Library_label"
+                    tools:visibility="visible" />
 
             </androidx.constraintlayout.widget.ConstraintLayout>
 
@@ -55,38 +72,7 @@
 
         </LinearLayout>
 
-    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+    </com.mickstarify.zooforzotero.LibraryActivity.PullToSyncLayout>
 
-
-    <com.getbase.floatingactionbutton.FloatingActionsMenu
-        android:id="@+id/fab_add_item"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_alignParentStart="true"
-        android:layout_alignParentLeft="true"
-        android:layout_marginEnd="8dp"
-        android:layout_marginBottom="8dp"
-        app:fab_labelStyle="@style/menu_labels_style"
-        app:fab_labelsPosition="left"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent">
-
-        <com.getbase.floatingactionbutton.FloatingActionButton
-            android:id="@+id/fab_action_zotero_save"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:tint="#fff"
-            app:fab_icon="@drawable/baseline_save_24"
-            app:fab_title="Zotero Save" />
-
-        <com.getbase.floatingactionbutton.FloatingActionButton
-            android:id="@+id/fab_action_barcode_scanner"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:tint="#fff"
-            app:fab_icon="@drawable/baseline_photo_camera_24"
-            app:fab_title="Scan ISBN" />
-
-    </com.getbase.floatingactionbutton.FloatingActionsMenu>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

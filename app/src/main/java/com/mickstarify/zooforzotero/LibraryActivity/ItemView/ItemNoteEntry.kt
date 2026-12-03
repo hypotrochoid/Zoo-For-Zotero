@@ -1,6 +1,5 @@
 package com.mickstarify.zooforzotero.LibraryActivity.ItemView
 
-import android.app.AlertDialog
 import android.os.Bundle
 import android.text.Html
 import android.util.Log
@@ -8,6 +7,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import com.mickstarify.zooforzotero.LibraryActivity.Notes.NoteInteractionListener
@@ -30,13 +30,8 @@ class ItemNoteEntry() : Fragment() {
         onAttachToParentFragment(parentFragment)
     }
 
-    fun stripHtml(html: String): String {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-            return Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY).toString()
-        } else {
-            return Html.fromHtml(html).toString()
-        }
-    }
+    fun stripHtml(html: String): String =
+        Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY).toString()
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?,
@@ -71,10 +66,10 @@ class ItemNoteEntry() : Fragment() {
 
             requireView().setOnLongClickListener(object : View.OnLongClickListener {
                 override fun onLongClick(dialog: View?): Boolean {
-                    AlertDialog.Builder(this@ItemNoteEntry.context)
+                    AlertDialog.Builder(requireContext())
                         .setTitle("Note")
                         .setItems(
-                            arrayOf("View Note", "Edit Note", "Delete Note")
+                            arrayOf("View", "Edit", "Delete")
                         ) { _dialog, item ->
                             when (item) {
                                 0 -> noteView.show()

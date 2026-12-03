@@ -1,30 +1,47 @@
 <resources>
-    <string-array name="sync_options_entries">
-        <item>Zotero Account Sync</item>
-    </string-array>
-    <string-array name="sync_options_values">
-        <item>zoteroapi</item>
-    </string-array>
-    <string-array name="sort_options_entries">
-        <item>By Title</item>
-        <item>By Author</item>
-        <item>By Date</item>
-        <item>By Date Added</item>
-    </string-array>
-    <string-array name="sort_options_values">
-        <item>TITLE</item>
-        <item>AUTHOR</item>
-        <item>DATE</item>
-        <item>DATE_ADDED</item>
-    </string-array>
 
     <string-array name="attachment_storage_location_entries">
-        <item>External Cache</item>
-        <item>Custom Path</item>
+        <item>App storage</item>
+        <item>A folder you choose</item>
     </string-array>
 
     <string-array name="attachment_storage_location_values">
         <item>EXTERNAL_CACHE</item>
         <item>CUSTOM</item>
+    </string-array>
+
+    <!-- auto follows the system's dark mode; Android 9 and older have none, so it is light -->
+    <string-array name="theme_entries">
+        <item>Auto (follow the system)</item>
+        <item>Light</item>
+        <item>Dark</item>
+    </string-array>
+
+    <string-array name="theme_values">
+        <item>auto</item>
+        <item>light</item>
+        <item>dark</item>
+    </string-array>
+
+    <string-array name="list_density_entries">
+        <item>Comfortable: titles on up to two lines</item>
+        <item>Compact: one-line titles, smaller rows</item>
+    </string-array>
+
+    <string-array name="list_density_values">
+        <item>comfortable</item>
+        <item>compact</item>
+    </string-array>
+
+    <string-array name="list_second_line_entries">
+        <item>Creator</item>
+        <item>Creator · year</item>
+        <item>Creator · year · publication or publisher</item>
+    </string-array>
+
+    <string-array name="list_second_line_values">
+        <item>creator</item>
+        <item>creator_year</item>
+        <item>creator_year_publication</item>
     </string-array>
 </resources>

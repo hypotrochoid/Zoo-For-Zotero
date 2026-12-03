@@ -1,44 +1,37 @@
 package com.mickstarify.zooforzotero.LibraryActivity.Notes
 
-import android.app.AlertDialog
 import android.content.Context
 import android.text.Html
-import android.util.Log
+import android.view.LayoutInflater
+import android.widget.Button
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import com.mickstarify.zooforzotero.R
+import com.mickstarify.zooforzotero.common.DialogActions
 import com.mickstarify.zooforzotero.ZoteroAPI.Model.Note
 
+/**
+ * A note, its text selectable; laid out like Manage attachments, Edit note is a full-width
+ * button under it, Close beside or under it (DialogActions).
+ */
 class NoteView(val context: Context, val note: Note, val listener: NoteInteractionListener) {
-    init {
-    }
 
     fun show() {
-        val dialog = AlertDialog.Builder(context)
+        val builder = AlertDialog.Builder(context)
+        val view = LayoutInflater.from(builder.context).inflate(R.layout.dialog_note_view, null)
+        view.findViewById<TextView>(R.id.textView_note).text = Html.fromHtml(note.note, Html.FROM_HTML_MODE_LEGACY).trimEnd()
+        val dialog = builder
             .setTitle("Note")
-            .setMessage(Html.fromHtml(note.note))
-            .setPositiveButton("Dismiss", { _, _ -> })
-            .setNeutralButton("Edit", { _, _ -> showNoteEditingDialog() })
+            .setView(view)
             .show()
-        try{
-            val textView = dialog.window?.decorView?.findViewById<TextView>(android.R.id.message)
-            textView?.setTextIsSelectable(true)
-        } catch (e: Exception){
-            Log.e("zotero", "error setting text selectable in note, $e")
+        DialogActions.leave(view, dialog, "Close")
+        view.findViewById<Button>(R.id.button_edit_note).setOnClickListener {
+            dialog.dismiss()
+            showNoteEditingDialog()
         }
     }
 
     fun showNoteEditingDialog() {
-        EditNoteDialog()
-            .show(context, note.note, object :
-                onEditNoteChangeListener {
-                override fun onCancel() {
-                }
-
-                override fun onSubmit(noteText: String) {
-                    note.note = noteText
-                    listener.editNote(note)
-
-                }
-
-            })
+        listener.editNote(note)
     }
 }

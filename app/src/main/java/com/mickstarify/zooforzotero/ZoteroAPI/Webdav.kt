@@ -1,6 +1,5 @@
 package com.mickstarify.zooforzotero.ZoteroAPI
 
-import android.content.Context
 import android.util.Log
 import com.burgstaller.okhttp.AuthenticationCacheInterceptor
 import com.burgstaller.okhttp.CachingAuthenticatorDecorator
@@ -13,22 +12,26 @@ import com.mickstarify.zooforzotero.PreferenceManager
 import com.mickstarify.zooforzotero.WebdavAuthMode
 import com.mickstarify.zooforzotero.ZoteroStorage.AttachmentStorageManager
 import com.mickstarify.zooforzotero.ZoteroStorage.Database.Item
-import com.thegrizzlylabs.sardineandroid.impl.OkHttpSardine
-import io.reactivex.Completable
-import io.reactivex.Observable
-import net.lingala.zip4j.ZipFile
+import io.reactivex.rxjava3.core.Completable
+import io.reactivex.rxjava3.core.Observable
+import okhttp3.Authenticator
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
-import okio.buffer
-import okio.sink
-import okio.source
+import okhttp3.Request
+import okhttp3.ResponseBody
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
-import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -37,176 +40,144 @@ import javax.net.ssl.X509TrustManager
 class Webdav(
     preferenceManager: PreferenceManager
 ) {
-    private var sardine: OkHttpSardine
+    private var client: OkHttpClient
+    private var uploader: WebdavUploader
+    private val backupBeforeReplace = preferenceManager.isWebDAVBackupBeforeUploadEnabled()
     var address: String
 
 
+    /** Whether the folder at [address] answers a PROPFIND (as Zotero's own check does). */
     fun testConnection(): Boolean {
-        return sardine.exists(address)
+        val request = Request.Builder().url(address)
+            .header("Depth", "0")
+            .method("PROPFIND", null)
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (response.code == 404) return false
+            if (!response.isSuccessful) {
+                throw IOException("The server answered ${response.code} ${response.message}")
+            }
+            return true
+        }
     }
 
-    fun downloadPropToString(webpath: String): String {
-        val reader = sardine.get(webpath).source()
-        val bufferedReader = reader.buffer()
-        val s = bufferedReader.readUtf8()
-        bufferedReader.close()
-        return s
+    /** The body of [url]; ZoteroNotFoundException on 404, IOException on other errors. */
+    private fun get(url: String): ResponseBody {
+        val response = client.newCall(Request.Builder().url(url).get().build()).execute()
+        if (!response.isSuccessful) {
+            response.close()
+            if (response.code == 404) throw ZoteroNotFoundException("$url not found on the WebDAV server")
+            throw IOException("WebDAV server answered ${response.code} for $url")
+        }
+        return response.body ?: throw IOException("empty response for $url")
     }
 
+    fun downloadPropToString(webpath: String): String = get(webpath).use { it.string() }
+
+    /**
+     * Downloads KEY.zip, extracts the attachment from it and writes it to storage. The
+     * zip holds one file, Zotero's; only that entry is extracted, under a name of the
+     * app's own, so an entry name can't point outside the temporary folder. With
+     * [expectedMd5], a file that doesn't match fails the download and isn't written.
+     */
     fun downloadFileRx(
         attachment: Item,
-        context: Context,
-        attachmentStorageManager: AttachmentStorageManager
+        attachmentStorageManager: AttachmentStorageManager,
+        expectedMd5: String? = null
     ): Observable<DownloadProgress> {
-        val webpathProp = address + "/${attachment.itemKey.toUpperCase(Locale.ROOT)}.prop"
-        val webpathZip = address + "/${attachment.itemKey.toUpperCase(Locale.ROOT)}.zip"
+        val key = attachment.itemKey.uppercase()
+        // trimmed as WebdavUploader does: an address ending in "/" gave "//KEY.zip"
+        val base = address.trimEnd('/')
+        val webpathProp = "$base/$key.prop"
+        val webpathZip = "$base/$key.zip"
 
         val observable: Observable<DownloadProgress> = Observable.create { emitter ->
+            // unique names: a bulk download and one from the attachment menu can overlap
+            val zipFile = attachmentStorageManager.downloadTempFile(key)
+            val extracted = attachmentStorageManager.downloadTempFile(key)
             try {
-                val propString = downloadPropToString(webpathProp)
-                val prop = WebdavProp(propString)
-
-                var inputStream: InputStream? = null
-                try {
-                    inputStream = sardine.get(webpathZip)
-                } catch (e: IllegalArgumentException) {
-                    Log.e("zotero", "${e}")
-                    throw(e)
-                } catch (e: Exception) {
-                    Log.e("zotero", "${e}")
-                    throw(e)
-                }
-
-                val zipFile =
-                    attachmentStorageManager.createTempFile(
-                        "${attachment.itemKey.toUpperCase(Locale.ROOT)}.pdf"
-                    )
-                val downloadOutputStream = zipFile.outputStream()
-
-                val buffer = ByteArray(32768)
-                var read = inputStream.read(buffer)
-                var total: Long = 0
-                while (read > 0) {
-                    try {
-                        total += read
-                        emitter.onNext(DownloadProgress(total, -1, prop.mtime, prop.hash))
-                        downloadOutputStream.write(buffer, 0, read)
-                        read = inputStream.read(buffer)
-                    } catch (e: Exception) {
-                        Log.e("zotero", "exception downloading webdav attachment ${e.message}")
-                        throw RuntimeException("Error downloading webdav attachment ${e.message}")
+                val prop = WebdavProp(downloadPropToString(webpathProp))
+                val reporter = ProgressThrottle()
+                var total = 0L
+                val limit = spaceLeftFor(zipFile)
+                get(webpathZip).byteStream().use { input ->
+                    zipFile.outputStream().use { output ->
+                        val buffer = ByteArray(65536)
+                        var read = input.read(buffer)
+                        while (read > 0 && !emitter.isDisposed) { // stops when cancelled
+                            output.write(buffer, 0, read)
+                            total += read
+                            if (total > limit) throw NotEnoughSpaceException("$key.zip")
+                            if (reporter.due()) {
+                                emitter.onNext(DownloadProgress(total, -1, prop.mtime, prop.hash))
+                            }
+                            read = input.read(buffer)
+                        }
                     }
                 }
-                downloadOutputStream.close()
-                inputStream.close()
-                if (read > 0) {
-                    throw RuntimeException(
-                        "Error did not finish downloading ${
-                            attachment.itemKey.toUpperCase(
-                                Locale.ROOT
-                            )
-                        }.zip"
-                    )
-                }
-                val zipFile2 = ZipFile(zipFile)
-                val attachmentFilename =
-                    zipFile2.fileHeaders.firstOrNull()?.fileName
-                        ?: throw Exception("Error empty zipfile.")
-                ZipFile(zipFile).extractAll(context.cacheDir.absolutePath)
-                zipFile.delete() // don't need this anymore.
-                attachmentStorageManager.writeAttachmentFromFile(
-                    File(
-                        context.cacheDir,
-                        attachmentFilename
-                    ), attachment
-                )
-                File(context.cacheDir, attachmentFilename).delete()
+                // cancelled: the zip is partial, and the copy on the device stays as it was
+                if (emitter.isDisposed) return@create
+                emitter.onNext(DownloadProgress(total, -1, prop.mtime, prop.hash))
+                unzipFirstFile(zipFile, extracted)
+                checkDownload(extracted, expectedMd5, key)
+                attachmentStorageManager.writeAttachmentFromFile(extracted, attachment)
                 emitter.onComplete()
             } catch (e: Exception) {
-                Log.e("zotero", "big exception hit ${e} || ${emitter.isDisposed}")
-                // this your brain on rxjava. this is to avoid a undeliverable crash on dispose().
+                Log.e("zotero", "WebDAV download of $key failed: $e (disposed: ${emitter.isDisposed})")
+                // after dispose() there's no one to tell; throwing then would be undeliverable
                 if (!emitter.isDisposed) {
                     throw e
                 }
+            } finally {
+                zipFile.delete()
+                extracted.delete()
             }
         }
         return observable
     }
 
+    /**
+     * Zips the attachment and replaces it on the server via [WebdavUploader].
+     * [expected] is the .prop read for the pre-upload check; [md5]/[mtime] go into
+     * the new .prop and must be what the caller then patches onto the Zotero item.
+     */
     fun uploadAttachment(
         attachment: Item,
-        attachmentStorageManager: AttachmentStorageManager
+        attachmentStorageManager: AttachmentStorageManager,
+        expected: RemoteProp?,
+        md5: String,
+        mtime: Long
     ): Completable {
-        /*Uploading will take 3 steps,
-        * 1. Compress attachment into a ZIP file (using internal cache dir)
-        * 2. Create  F3FXJF_NEW.prop file.
-        * 3. Upload to webdav server F3FXJF_NEW.zip and F3FXJF_NEW.prop
-        * 4. send a delete request and  rename request to server so we have
-        *  F3FXJF.zip + F3FXJF.prop resulting*/
-
         return Completable.fromAction {
-            // STEP 1 CREATE ZIP
-            val fileInputStream =
-                attachmentStorageManager.getItemInputStream(attachment).source()
-            val filename = attachmentStorageManager.getFilenameForItem(attachment)
-            val tempFile = attachmentStorageManager.createTempFile(filename)
-            val sinkBuffer = tempFile.outputStream().sink().buffer()
-            sinkBuffer.writeAll(fileInputStream)
-            sinkBuffer.close()
-            fileInputStream.close()
-
+            // one entry, the file under its real name, as Zotero does
             val zipFile =
-                attachmentStorageManager.createTempFile("${attachment.itemKey.toUpperCase(Locale.ROOT)}_NEW.zip")
+                attachmentStorageManager.createTempFile("${attachment.itemKey.uppercase()}_NEW.zip")
+            val zipped = zipOneFile(
+                attachmentStorageManager.getFilenameForItem(attachment),
+                attachmentStorageManager.getItemInputStream(attachment),
+                zipFile
+            )
 
-            ZipFile(zipFile).addFile(tempFile)
-            tempFile.delete()
-            // STEP 2 -- CREATE PROP
-            val propFile =
-                attachmentStorageManager.createTempFile("${attachment.itemKey.toUpperCase(Locale.ROOT)}_NEW.prop")
-            val propContent = WebdavProp(
-                attachmentStorageManager.getMtime(attachment),
-                attachmentStorageManager.calculateMd5(attachment)
-            ).serialize()
-            val outputStream = propFile.outputStream()
-            outputStream.write(propContent.toByteArray(Charsets.UTF_8))
-            outputStream.close()
-
-            // STEP 3 -- UPLOAD ZIP AND PROP
-            val newZipPath = address + "/${attachment.itemKey.toUpperCase(Locale.ROOT)}_NEW.zip"
-            val newPropPath = address + "/${attachment.itemKey.toUpperCase(Locale.ROOT)}_NEW.prop"
-
-            // mostly useless step, delete any old _NEW.zip files that shouldn't exist
-            // but might incase of a failed update earlier.
-            if (sardine.exists(newZipPath)) {
-                sardine.delete(newZipPath)
+            try {
+                // saved again since [md5] was taken: the .prop (and the md5 patched onto the
+                // item after) would describe another file than the zip. Nothing sent yet.
+                if (zipped != md5) throw FileChangedDuringUploadException()
+                if (backupBeforeReplace) {
+                    uploader.backupCurrent(attachment.itemKey)
+                }
+                uploader.replace(
+                    attachment.itemKey, zipFile, WebdavProp(mtime, md5).serialize(), expected
+                )
+            } finally {
+                zipFile.delete()
             }
-            if (sardine.exists(newPropPath)) {
-                sardine.delete(newPropPath)
-            }
-
-            // upload files
-            sardine.put(newPropPath, propFile, "text/plain")
-            sardine.put(newZipPath, zipFile, "application/zip")
-
-            zipFile.delete()
-            propFile.delete()
-
-            // STEP 4 -- DELETE AND RENAME TO REPLACE OLD CONTENT.
-            val zipPath = address + "/${attachment.itemKey.toUpperCase(Locale.ROOT)}.zip"
-            val propPath = address + "/${attachment.itemKey.toUpperCase(Locale.ROOT)}.prop"
-
-            sardine.delete(propPath)
-            sardine.delete(zipPath)
-
-            sardine.move(newPropPath, propPath)
-            sardine.move(newZipPath, zipPath)
-
-            // DONE.
         }
-
     }
 
-    val authCach: MutableMap<String, CachingAuthenticator> = HashMap()
+    /** The attachment's .prop on the server (with its ETag), or null if none. */
+    fun getRemoteProp(attachment: Item): RemoteProp? = uploader.readProp(attachment.itemKey)
+
+    private val authCach: MutableMap<String, CachingAuthenticator> = HashMap()
 
     init {
         val username = preferenceManager.getWebDAVUsername()
@@ -239,7 +210,12 @@ class Webdav(
             }
 
             clientBuilder
-                .authenticator(CachingAuthenticatorDecorator(authenticator, authCach))
+                .authenticator(
+                    serverOnly(
+                        preferenceManager.getWebDAVAddress(),
+                        CachingAuthenticatorDecorator(authenticator, authCach)
+                    )
+                )
                 .addInterceptor(AuthenticationCacheInterceptor(authCach))
         }
 
@@ -272,12 +248,80 @@ class Webdav(
             clientBuilder.hostnameVerifier(HostnameVerifier { hostname, session -> true })
         }
 
-        sardine = OkHttpSardine(
-            clientBuilder.build()
-        )
+        client = clientBuilder.build()
+        uploader = WebdavUploader(client, preferenceManager.getWebDAVAddress())
 
         this.address = preferenceManager.getWebDAVAddress()
     }
 }
 
+/**
+ * [delegate], answering only challenges from the WebDAV server set up at [address]: its
+ * scheme, host and port. OkHttp follows redirects anywhere, https to http included, and
+ * asks the authenticator when the new place answers 401: without this a redirect to
+ * another host was sent the WebDAV password, and one to http on the same host sent it
+ * unencrypted (Basic auth is the password itself).
+ */
+internal fun serverOnly(address: String, delegate: Authenticator): Authenticator {
+    val server = address.trim().toHttpUrlOrNull()
+    return Authenticator { route, response ->
+        val url = response.request.url
+        if (server != null && url.scheme == server.scheme && url.host == server.host && url.port == server.port) {
+            delegate.authenticate(route, response)
+        } else {
+            Log.w("zotero", "WebDAV: not sending the login to ${url.scheme}://${url.host}:${url.port}")
+            null
+        }
+    }
+}
 
+/**
+ * Writes [zip] with one entry, [name], holding [input] (which it closes): how Zotero
+ * stores an attachment on a WebDAV server, KEY.zip. Returns the md5 (lower-case hex) of
+ * the bytes zipped, which is what the .prop has to describe.
+ */
+internal fun zipOneFile(name: String, input: InputStream, zip: File): String {
+    val digest = MessageDigest.getInstance("MD5")
+    ZipOutputStream(zip.outputStream().buffered()).use { out ->
+        out.putNextEntry(ZipEntry(name))
+        DigestInputStream(input, digest).use { it.copyTo(out, 65536) }
+        out.closeEntry()
+    }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
+/**
+ * Writes the first file in [zip] to [dest]. Zotero's zips hold one; the entry's own name
+ * isn't used, so it can't point outside [dest]'s folder. Stops with
+ * [NotEnoughSpaceException] past [limit] bytes: the server's zip decides how much is
+ * written, and a small zip can unpack to far more than the device has room for.
+ */
+internal fun unzipFirstFile(zip: File, dest: File, limit: Long = spaceLeftFor(dest)) {
+    ZipFile(zip).use { archive ->
+        val entry = archive.entries().asSequence().firstOrNull { !it.isDirectory }
+            ?: throw IOException("${zip.name} is empty")
+        archive.getInputStream(entry).use { input ->
+            dest.outputStream().use { output ->
+                val buffer = ByteArray(65536)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > limit) throw NotEnoughSpaceException(zip.name)
+                    output.write(buffer, 0, read)
+                }
+            }
+        }
+    }
+}
+
+/** What a download may still write to [file]'s storage and leave [RESERVED_SPACE] free. */
+internal fun spaceLeftFor(file: File): Long =
+    ((file.parentFile ?: file).usableSpace - RESERVED_SPACE).coerceAtLeast(0)
+
+/** Left free by a WebDAV download, so it can't fill the device. */
+internal const val RESERVED_SPACE = 100L * 1024 * 1024
+
+class NotEnoughSpaceException(what: String) :
+    IOException("Not enough free space on this device for $what")

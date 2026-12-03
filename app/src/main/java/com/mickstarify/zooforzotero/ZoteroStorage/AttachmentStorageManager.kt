@@ -4,26 +4,71 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.DocumentsContract
 import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.mickstarify.zooforzotero.PreferenceManager
 import com.mickstarify.zooforzotero.ZoteroStorage.Database.Item
-import okhttp3.internal.toHexString
+import okhttp3.MediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
 import okio.buffer
 import okio.sink
 import okio.source
-import java.io.*
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
-import java.util.*
 import javax.inject.Inject
 import javax.inject.Singleton
 
 const val STORAGE_ACCESS_REQUEST = 1  // The request code
 
+/** App storage's folder in filesDir; res/xml/file_paths.xml shares it. */
+const val APP_STORAGE_FOLDER = "attachments"
+
+private const val EXTERNAL_STORAGE_PROVIDER = "com.android.externalstorage.documents"
+
 /* This classes handles the data storage for all attachments. */
+
+/** Lower-case hex md5 of [inputStream], which it closes. Reads it all: not on the main thread. */
+fun md5Hex(inputStream: InputStream): String {
+    val digest = MessageDigest.getInstance("MD5")
+    inputStream.use { stream ->
+        // 64 KB: through a Custom Path folder each read is a binder call
+        val buffer = ByteArray(65536)
+        while (true) {
+            val n = stream.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
+/**
+ * A linked file's path as Zotero stores it ("C:\Users\me\a.pdf", "attachments:Sub/a.pdf",
+ * "/home/me/a.pdf") split into its folder and file names, for looking it up under the
+ * attachment folder. Empty, "." and ".." parts are dropped: the path comes from the server
+ * (in a group, from any member), and ".." would reach outside the folder looked in.
+ */
+fun linkedFileSegments(path: String?): List<String> =
+    (path ?: "").removePrefix("attachments:").replace('\\', '/').split('/')
+        .filter { it.isNotEmpty() && it != "." && it != ".." }
+
+/**
+ * [name] (an attachment's filename, as Zotero has it) as a name inside one folder. Zotero
+ * refuses stored-file names with a directory path, so this changes nothing in practice;
+ * but the name comes from the server and goes into a path, and "../" in it would reach
+ * outside the attachment folder (and createTempFile deletes what's there).
+ */
+fun safeFileName(name: String?): String {
+    val base = name?.substringAfterLast('/')?.replace("\u0000", "")
+    return if (base.isNullOrBlank() || base == "." || base == "..") "unknown.pdf" else base
+}
 
 
 @Singleton
@@ -32,24 +77,29 @@ class AttachmentStorageManager @Inject constructor(
     val preferenceManager: PreferenceManager
 ) {
 
+    /** Where attachments are kept: App storage, or a folder the user chose (CUSTOM). */
     enum class StorageMode {
         CUSTOM,
-        EXTERNAL_CACHE,
-        NONE_SET
+        APP_STORAGE
     }
 
+    // stored as "EXTERNAL_CACHE" for App storage, its place before 0.5.0
     val storageMode: StorageMode
-        get() = when (preferenceManager.getStorageMode()) {
-            "CUSTOM" -> StorageMode.CUSTOM
-            "EXTERNAL_CACHE" -> StorageMode.EXTERNAL_CACHE
-            else -> StorageMode.EXTERNAL_CACHE
-        }
+        get() = if (preferenceManager.getStorageMode() == "CUSTOM") StorageMode.CUSTOM else StorageMode.APP_STORAGE
 
 
-    init {
-//        ((context as Activity).application as ZooForZoteroApplication).component.inject(this)
-        Log.e("zotero", "MADE AN INSTANCE OF ATTACHMENT MANAGER")
-    }
+    /**
+     * "App storage": a folder per attachment key in the app's private files, which other
+     * apps can't read and Android doesn't clear to free space.
+     */
+    val appStorageDir: File get() = File(context.filesDir, APP_STORAGE_FOLDER)
+
+    /**
+     * App storage before 0.5.0: the app's cache in shared storage, which any app with
+     * storage permission reads on Android 7 to 9. [AppStorageMove] moves its folders to
+     * [appStorageDir]; a file not moved yet is read (and deleted) here.
+     */
+    val oldAppStorageDir: File? get() = context.externalCacheDir
 
     fun validateAccess() {
         if (storageMode == StorageMode.CUSTOM) {
@@ -59,74 +109,29 @@ class AttachmentStorageManager @Inject constructor(
         }
     }
 
-    fun getFilenameForItem(item: Item): String {
-        return item.data.get("filename") ?: "unknown.pdf"
-    }
+    fun getFilenameForItem(item: Item): String = safeFileName(item.data["filename"])
 
-    fun validateMd5ForItem(
-        item: Item,
-        md5Key: String
-    ): Boolean {
-        if (item.itemType != Item.ATTACHMENT_TYPE) {
-            throw(Exception("error invalid item ${item.itemKey}: ${item.itemType} cannot calculate md5."))
-        }
-        if (md5Key == "") {
-            Log.d("zotero", "error cannot check MD5, no MD5 Available")
-            return true
-        }
-        val calculatedMd5Key = calculateMd5(item)
-        return (calculatedMd5Key == md5Key)
-    }
-
-    fun checkIfAttachmentExists(item: Item, checkMd5: Boolean = true): Boolean {
-        val filename = getFilenameForItem(item)
-        if (storageMode == StorageMode.EXTERNAL_CACHE) {
-            val outputDir = File(context.externalCacheDir, item.itemKey.toUpperCase(Locale.ROOT))
-            if (!outputDir.exists() || outputDir.isDirectory == false) {
-                return false
-            }
-            val file = File(outputDir, filename)
+    fun checkIfAttachmentExists(item: Item, checkMd5: Boolean = true): Boolean = when (storageMode) {
+        StorageMode.APP_STORAGE -> {
+            val file = getAttachmentFile(item)
             if (file.length() == 0L) {
                 file.delete()
-                return false
-            }
-            if (checkMd5) {
-                return file.exists() && calculateMd5(file.inputStream()) == item.data["md5"]
+                false
             } else {
-                return file.exists()
+                !checkMd5 || calculateMd5(file.inputStream()) == item.data["md5"]
             }
-
-        } else if (storageMode == StorageMode.CUSTOM) {
-            val location = preferenceManager.getCustomAttachmentStorageLocation()
-            val rootDocFile = DocumentFile.fromTreeUri(context, Uri.parse(location))
-            var directory = rootDocFile?.findFile(item.itemKey.toUpperCase(Locale.ROOT))
-
-            if (directory == null || directory.isDirectory == false) {
-                return false
-            }
-            val file = directory?.findFile(filename)
-//            val helper = SAFHelper(location)
-//            val file = DocumentFile.fromSingleUri(context, helper.getUriForItem(item.itemKey.toUpperCase(Locale.ROOT), filename))
-
-//            Log.d("zotero", "actual URI: ${file?.uri}")
-//            Log.d("zotero", "my     URI: ${helper.getUriForItem(item.itemKey.toUpperCase(Locale.ROOT), filename)}")
-
+        }
+        StorageMode.CUSTOM -> {
+            val file = findCustomAttachment(item)
             if (file == null) {
-                return false
-            }
-            if (file.length() == 0L) {
+                false
+            } else if (file.length() == 0L) {
                 file.delete()
-                return false
-            }
-            val exists = file.exists()
-            if (exists && checkMd5) {
-                return calculateMd5(context.contentResolver.openInputStream(file.uri)!!) == item.data["md5"]
+                false
             } else {
-                return exists
+                !checkMd5 || calculateMd5(context.contentResolver.openInputStream(file.uri)!!) == item.data["md5"]
             }
         }
-
-        throw Exception("not implemented")
     }
 
     fun calculateMd5(attachment: Item): String {
@@ -134,85 +139,66 @@ class AttachmentStorageManager @Inject constructor(
         return calculateMd5(attachmentInputStream)
     }
 
-    fun calculateMd5(inputStream: InputStream): String {
-        val buffer = ByteArray(1024)
-        val complete: MessageDigest = MessageDigest.getInstance("MD5")
-        var numRead: Int
-
-        do {
-            numRead = inputStream.read(buffer)
-            if (numRead > 0) {
-                complete.update(buffer, 0, numRead)
-            }
-        } while (numRead != -1)
-
-        inputStream.close()
-        var result = ""
-        val checksumByteArray = complete.digest()
-        for (i in 0 until checksumByteArray.size) {
-            result += ((checksumByteArray.get(i).toInt() and 0xff) + 0x100).toHexString()
-                .substring(1)
-        }
-        return result
-    }
+    /** Lower-case hex md5 of the stream, which it closes. Reads it all: not on the main thread. */
+    fun calculateMd5(inputStream: InputStream): String = md5Hex(inputStream)
 
     fun getItemOutputStream(item: Item): OutputStream {
-        val filename = getFilenameForItem(item)
-        val mimeType = item.data["contentType"] ?: "application/pdf"
-        if (storageMode == StorageMode.EXTERNAL_CACHE) {
-            val file = getAttachmentFile(item)
+        if (storageMode == StorageMode.APP_STORAGE) {
+            // always the new place: a copy still in the old one is then shadowed, and the
+            // move deletes it
+            val file = appStorageFile(item)
+            file.parentFile?.mkdirs()
             return file.outputStream()
-        } else if (storageMode == StorageMode.CUSTOM) {
+        } else {
+            val filename = getFilenameForItem(item)
+            val mimeType = item.data["contentType"] ?: "application/pdf"
             val documentTree = DocumentFile.fromTreeUri(context, getCustomStorageTreeURI())
-            var directory = documentTree?.findFile(item.itemKey.toUpperCase(Locale.ROOT))
+            var directory = documentTree?.findFile(item.itemKey.uppercase())
             if (directory == null || directory.isDirectory == false) {
-                directory = documentTree?.createDirectory(item.itemKey.toUpperCase(Locale.ROOT))
+                directory = documentTree?.createDirectory(item.itemKey.uppercase())
             }
             var itemFile = directory!!.findFile(filename)
             if (itemFile == null || !itemFile.exists()) {
                 itemFile = directory.createFile(mimeType, filename)
             }
-            return context.contentResolver.openOutputStream(itemFile!!.uri)!!
+            // "wt", not the default "w": on several providers "w" doesn't truncate, so a
+            // smaller file written over a larger one kept the old tail (and failed its md5)
+            return context.contentResolver.openOutputStream(itemFile!!.uri, "wt")!!
         }
-        throw Exception("not implemented")
     }
 
-    fun getItemInputStream(item: Item): InputStream {
-        val filename = getFilenameForItem(item)
-        val mimeType = item.data["contentType"] ?: "application/pdf"
-        if (storageMode == StorageMode.EXTERNAL_CACHE) {
-            val file = getAttachmentFile(item)
-            return file.inputStream()
-        } else if (storageMode == StorageMode.CUSTOM) {
-            return context.contentResolver.openInputStream(getAttachmentUri(item))!!
-        }
-        throw Exception("not implemented")
+    fun getItemInputStream(item: Item): InputStream = when (storageMode) {
+        StorageMode.APP_STORAGE -> getAttachmentFile(item).inputStream()
+        StorageMode.CUSTOM -> context.contentResolver.openInputStream(getAttachmentUri(item))!!
     }
 
-    fun getAttachmentUri(item: Item): Uri {
-        val filename = getFilenameForItem(item)
-        if (storageMode == StorageMode.EXTERNAL_CACHE) {
-            val file = getAttachmentFile(item)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                return FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider.app",
-                    file
-                )
-            } else {
-                return Uri.fromFile(file)
-            }
+    fun getAttachmentUri(item: Item): Uri = when (storageMode) {
+        StorageMode.APP_STORAGE -> fileProviderUri(getAttachmentFile(item))
+        StorageMode.CUSTOM -> findCustomAttachment(item)?.uri ?: throw FileNotFoundException()
+    }
 
-        } else if (storageMode == StorageMode.CUSTOM) {
-            val documentTree = DocumentFile.fromTreeUri(context, getCustomStorageTreeURI())
-            val directory = documentTree?.findFile(item.itemKey.toUpperCase(Locale.ROOT))
-            val file = directory?.findFile(filename) ?: throw FileNotFoundException()
-            if (file.exists()) {
-                return file.uri
-            }
-            throw FileNotFoundException()
+    /**
+     * [item]'s file in the Custom Path folder, or null if it isn't there.
+     *
+     * DocumentFile.findFile lists the whole folder through the provider on every call;
+     * the attachment folder holds one subfolder per downloaded attachment and this runs
+     * once per attachment (edit checks, badges, sizes), so it grew quadratically. On
+     * the device's own storage (ExternalStorageProvider) a document id is the file's
+     * path, "primary:Zotero/KEY/name.pdf", so the file's URI can be built and checked
+     * with a single query. Other providers have opaque ids and keep the listing.
+     */
+    private fun findCustomAttachment(item: Item): DocumentFile? {
+        val tree = getCustomStorageTreeURI()
+        val key = item.itemKey.uppercase()
+        val filename = getFilenameForItem(item)
+        if (tree.authority == EXTERNAL_STORAGE_PROVIDER) {
+            val treeId = DocumentsContract.getTreeDocumentId(tree)
+            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, "$treeId/$key/$filename")
+            return DocumentFile.fromSingleUri(context, uri)?.takeIf { it.exists() }
         }
-        throw Exception("not implemented")
+        val directory = DocumentFile.fromTreeUri(context, tree)?.findFile(key)
+            ?.takeIf { it.isDirectory } ?: return null
+        return directory.findFile(filename)?.takeIf { it.exists() }
     }
 
     fun askUserForPath(activity: Activity) {
@@ -228,46 +214,30 @@ class AttachmentStorageManager @Inject constructor(
         )
     }
 
-    fun openAttachment(attachment: Item): Intent {
-        var intent = Intent(Intent.ACTION_VIEW)
-        var attachmentUri = getAttachmentUri(attachment)
-        Log.d("zotero", "opening PDF with Uri $attachmentUri")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            intent = Intent(Intent.ACTION_VIEW)
-            intent.data = attachmentUri
-            intent.flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        } else {
-            intent.setDataAndType(attachmentUri, attachment.data["contentType"])
-            intent.flags = Intent.FLAG_ACTIVITY_NO_HISTORY
-            intent = Intent.createChooser(intent, "Open File")
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun openAttachment(attachment: Item): Intent =
+        openAttachment(getAttachmentUri(attachment), attachment.data["contentType"] ?: "")
 
-        }
-        return intent
-    }
-
-    fun openAttachment(uri: Uri, contentType:String = ""): Intent {
-        var intent = Intent(Intent.ACTION_VIEW)
+    fun openAttachment(uri: Uri, contentType: String = ""): Intent {
         Log.d("zotero", "opening PDF with Uri $uri")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            intent = Intent(Intent.ACTION_VIEW)
-            intent.data = uri
-            intent.flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        } else {
-            intent.setDataAndType(uri, contentType)
-            intent.flags = Intent.FLAG_ACTIVITY_NO_HISTORY
-            intent = Intent.createChooser(intent, "Open File")
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-
-        }
+        val intent = Intent(Intent.ACTION_VIEW)
+        // the storage's type for the file (from its name), else Zotero's: a file whose name
+        // says nothing would otherwise go to apps that open anything, or to none
+        val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            ?.takeUnless { it == "application/octet-stream" }
+            ?: contentType.ifBlank { null }
+        intent.setDataAndType(uri, type)
+        intent.flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         return intent
     }
+
+    /** [file], in the app's storage, as a content:// URI other apps can be granted. */
+    private fun fileProviderUri(file: File): Uri =
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider.app", file)
 
 
     fun testStorage(): Boolean {
-        if (storageMode == StorageMode.EXTERNAL_CACHE) {
+        if (storageMode == StorageMode.APP_STORAGE) {
             return true //nothing to test.
         }
 
@@ -284,12 +254,16 @@ class AttachmentStorageManager @Inject constructor(
     }
 
     fun createTempFile(filename: String): File {
-        val zipFile = File(context.cacheDir, filename)
+        val zipFile = File(context.cacheDir, safeFileName(filename))
         if (zipFile.exists()) {
             zipFile.delete()
         }
         return zipFile
     }
+
+    /** A new, empty file in the app's cache for a download of attachment [itemKey]; delete it after. */
+    fun downloadTempFile(itemKey: String): File =
+        File.createTempFile("${itemKey.uppercase()}-", ".download", context.cacheDir)
 
     fun setStorage(location: String?) {
         if (location == null) {
@@ -298,19 +272,49 @@ class AttachmentStorageManager @Inject constructor(
         }
 
         val uri = Uri.parse(location)
-
-        context.contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        )
-        context.contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION
-        )
+        val access = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        context.contentResolver.takePersistableUriPermission(uri, access)
+        // the folder chosen before is no longer used: Android keeps a limited number of grants
+        val previous = preferenceManager.getCustomAttachmentStorageLocation()
+        if (previous.isNotEmpty() && previous != location) {
+            runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(previous), access) }
+                .onFailure { Log.d("zotero", "no grant to release for $previous: $it") }
+        }
 
         preferenceManager.setCustomAttachmentStorage(location)
         testStorage()
+    }
+
+    /** Keys (upper case) of attachments with a folder in storage, listed once. */
+    fun listDownloadedItemKeys(): Set<String> {
+        return when (storageMode) {
+            StorageMode.APP_STORAGE ->
+                listOfNotNull(appStorageDir, oldAppStorageDir).flatMap { dir ->
+                    // not a move's half-copied "KEY.moving"
+                    dir.listFiles()?.filter { it.isDirectory && !it.name.contains('.') }
+                        ?.map { it.name.uppercase() } ?: emptyList()
+                }.toSet()
+            StorageMode.CUSTOM ->
+                DocumentFile.fromTreeUri(context, getCustomStorageTreeURI())?.listFiles()
+                    ?.filter { it.isDirectory }?.mapNotNull { it.name?.uppercase() }?.toSet()
+                    ?: emptySet()
+        }
+    }
+
+    /**
+     * The name of the folder the user chose for attachments, or null while they're in the
+     * app's own storage. Removing a file there deletes the user's copy, so dialogs name it.
+     */
+    fun chosenFolderName(): String? {
+        if (storageMode != StorageMode.CUSTOM) return null
+        // the path, as a file manager shows it: the folder's own name for the top of
+        // internal storage is "0". Tree ids look like "primary:Download/Zotero".
+        val id = runCatching { DocumentsContract.getTreeDocumentId(getCustomStorageTreeURI()) }.getOrNull()
+            ?: return "the folder you chose"
+        val volume = id.substringBefore(':')
+        val path = id.substringAfter(':', "").trim('/')
+        val root = if (volume == "primary") "Internal storage" else "SD card"
+        return if (path.isEmpty()) root else if (volume == "primary") path else "$root/$path"
     }
 
     fun getCustomStorageTreeURI(): Uri {
@@ -319,36 +323,51 @@ class AttachmentStorageManager @Inject constructor(
 
     fun getMtime(attachment: Item): Long {
         when (storageMode) {
-            StorageMode.EXTERNAL_CACHE -> {
+            StorageMode.APP_STORAGE -> {
                 val file = getAttachmentFile(attachment)
                 return file.lastModified()
             }
+
             StorageMode.CUSTOM -> {
                 val docFile = DocumentFile.fromSingleUri(context, getAttachmentUri(attachment))
                 return docFile?.lastModified() ?: throw FileNotFoundException()
             }
-            else -> throw Exception("Invalid storage mode")
         }
 
     }
 
+    /**
+     * Where [attachment]'s file is (or would be) in app storage: in [appStorageDir], or in
+     * [oldAppStorageDir] while it hasn't been moved. Creates nothing: it used to create the
+     * folder, and every attachment whose size or state was looked up left an empty one,
+     * which then counted as downloaded (listDownloadedItemKeys).
+     */
     private fun getAttachmentFile(attachment: Item): File {
-        val filename = getFilenameForItem(attachment)
-        val directory = File(context.externalCacheDir, attachment.itemKey.toUpperCase(Locale.ROOT))
-        if (!directory.exists()) {
-            directory.mkdirs()
-        }
-        return File(directory, filename)
+        val file = appStorageFile(attachment)
+        if (file.exists()) return file
+        val old = oldAppStorageDir?.let { attachmentFileIn(it, attachment) }
+        return if (old?.exists() == true) old else file
     }
 
-    fun getFileSize(attachment: Item): Long {
-        if (storageMode == StorageMode.EXTERNAL_CACHE) {
-            return getAttachmentFile(attachment).length()
+    private fun appStorageFile(attachment: Item): File = attachmentFileIn(appStorageDir, attachment)
 
-        } else if (storageMode == StorageMode.CUSTOM) {
-            return getFileSize(getAttachmentUri(attachment))
+    private fun attachmentFileIn(dir: File, attachment: Item): File =
+        File(File(dir, attachment.itemKey.uppercase()), getFilenameForItem(attachment))
+
+    fun getFileSize(attachment: Item): Result<Long> {
+        return try {
+            val size = when (storageMode) {
+                StorageMode.APP_STORAGE -> getAttachmentFile(attachment).length()
+                StorageMode.CUSTOM -> getFileSize(getAttachmentUri(attachment))
+            }
+            Result.success(size)
+        } catch (e: FileNotFoundException) {
+            Log.d("AttachmentStorageManager", "File not found for attachment ${attachment.itemKey}: ${e.message}")
+            Result.failure(e)
+        } catch (e: Exception) {
+            Log.e("AttachmentStorageManager", "Error getting file size for attachment ${attachment.itemKey}: ${e.message}")
+            Result.failure(e)
         }
-        throw Exception("Invalid storage mode")
     }
 
     fun getFileSize(attachmentUri: Uri): Long {
@@ -356,41 +375,87 @@ class AttachmentStorageManager @Inject constructor(
         return docFile?.length() ?: throw FileNotFoundException()
     }
 
-    fun readBytes(attachment: Item): ByteArray {
-        return getItemInputStream(attachment).readBytes()
-    }
+    /** The attachment's file as a request body that streams it, [length] bytes. */
+    fun uploadBody(attachment: Item, length: Long, type: MediaType): RequestBody =
+        object : RequestBody() {
+            override fun contentType() = type
+            override fun contentLength() = length
+            override fun writeTo(sink: BufferedSink) {
+                getItemInputStream(attachment).source().use { sink.writeAll(it) }
+            }
+        }
 
+    /**
+     * Puts [file] (a finished download in the app's cache) in place as [attachment]'s
+     * file. In App storage it is renamed there, one step on the same filesystem, so the
+     * copy on the device is never a partial file; it is copied where that fails, and into
+     * a folder the user chose.
+     */
     fun writeAttachmentFromFile(file: File, attachment: Item): Uri {
-        val outputStream = getItemOutputStream(attachment)
-        val inputSource = file.inputStream().source()
-
-        val outputSinkBuffer = outputStream.sink().buffer()
-        outputSinkBuffer.writeAll(inputSource)
-        outputSinkBuffer.close()
-        inputSource.close()
-        outputStream.close()
+        if (storageMode == StorageMode.APP_STORAGE) {
+            // on the disk before it counts as downloaded: a device that loses power (or an
+            // app killed) just after can otherwise be left with an empty file, which the
+            // records would still call a whole download
+            java.io.FileOutputStream(file, true).use { it.fd.sync() }
+            val target = appStorageFile(attachment)
+            target.parentFile?.mkdirs()
+            if (file.renameTo(target)) return getAttachmentUri(attachment)
+        }
+        // closing the sink closes the output stream too
+        file.inputStream().source().use { input ->
+            getItemOutputStream(attachment).sink().buffer().use { it.writeAll(input) }
+        }
         return getAttachmentUri(attachment)
     }
 
-    fun deleteAttachment(attachment: Item) {
-        when (storageMode) {
-            StorageMode.EXTERNAL_CACHE -> {
-                try {
-                    getAttachmentFile(attachment).delete()
-                } catch (e: Exception) {
-                    Log.d("zotero", "cannot delete file. Not found.")
-                }
+    /**
+     * Deletes [attachment]'s file from the device; true if there was one and it's gone. Its
+     * folder goes too once empty: an empty folder still counted as downloaded
+     * (listDownloadedItemKeys).
+     */
+    fun deleteAttachment(attachment: Item): Boolean {
+        return when (storageMode) {
+            StorageMode.APP_STORAGE -> {
+                // both places: a copy left in the old one would show again
+                listOfNotNull(appStorageDir, oldAppStorageDir).map { dir ->
+                    val file = attachmentFileIn(dir, attachment)
+                    file.delete().also { file.parentFile?.delete() } // the folder only if empty
+                }.any { it }
             }
+
             StorageMode.CUSTOM -> {
-                try {
-                    val docFile = DocumentFile.fromSingleUri(context, getAttachmentUri(attachment))
-                    docFile?.delete()
+                val deleted = try {
+                    DocumentFile.fromSingleUri(context, getAttachmentUri(attachment))?.delete() == true
                 } catch (e: java.io.FileNotFoundException) {
                     Log.d("zotero", "cannot delete file. Not found.")
+                    false
                 }
+                // its KEY folder too once empty, as in the app's storage
+                runCatching { deleteCustomFolderIfEmpty(attachment.itemKey.uppercase()) }
+                    .onFailure { Log.d("zotero", "couldn't remove the empty folder of ${attachment.itemKey}: $it") }
+                deleted
             }
-            else -> throw Exception("not implemented")
         }
+    }
+
+    /**
+     * Deletes the folder [key] in the Custom Path folder if it holds nothing. Its document
+     * is addressed directly, as in findCustomAttachment, rather than by listing the whole
+     * folder for every file a bulk removal deletes.
+     */
+    private fun deleteCustomFolderIfEmpty(key: String) {
+        val tree = getCustomStorageTreeURI()
+        val resolver = context.contentResolver
+        val folderId = if (tree.authority == EXTERNAL_STORAGE_PROVIDER) {
+            "${DocumentsContract.getTreeDocumentId(tree)}/$key"
+        } else {
+            val folder = DocumentFile.fromTreeUri(context, tree)?.findFile(key) ?: return
+            DocumentsContract.getDocumentId(folder.uri)
+        }
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId)
+        val empty = resolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
+            ?.use { it.count == 0 } ?: return
+        if (empty) DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, folderId))
     }
 
     fun openLinkedAttachment(item: Item): Intent? {
@@ -407,21 +472,19 @@ class AttachmentStorageManager @Inject constructor(
         // if it doesn't, return to the root path, and repeat for the next item in the list.
 
 
-        var itemPath = item.data["path"] ?: ""
-        // do some transformations for windows style paths
-        // e.g C:\\Users\\michael\\file.txt -> C:/Users/michael/file.txt
-        itemPath = itemPath.replace("\\", File.separator)
-        //we get rid of zotero reserved expression on storaged path "attachemnts:"
-        itemPath = itemPath.replace(Regex("^attachments:"), "")
-        val directories = itemPath.split("/")
+        val directories = linkedFileSegments(item.data["path"])
         if (storageMode == StorageMode.CUSTOM) {
             for (index in directories.indices) {
                 val location = preferenceManager.getCustomAttachmentStorageLocation()
                 var documentFile = DocumentFile.fromTreeUri(context, Uri.parse(location))
                 var i = index
                 while (i < directories.size) {
-                    val id: String = DocumentsContract.getDocumentId(documentFile?.uri) + "/" + directories[i]
-                    documentFile = DocumentFile.fromSingleUri(context, DocumentsContract.buildDocumentUriUsingTree(documentFile?.uri, id))
+                    val id: String =
+                        DocumentsContract.getDocumentId(documentFile?.uri) + "/" + directories[i]
+                    documentFile = DocumentFile.fromSingleUri(
+                        context,
+                        DocumentsContract.buildDocumentUriUsingTree(documentFile?.uri, id)
+                    )
                     Log.d("zotero", "checking ${directories[i]}")
                     if (documentFile?.exists() ?: false) {
                         i++
@@ -431,36 +494,20 @@ class AttachmentStorageManager @Inject constructor(
                 }
                 if (documentFile?.isFile ?: false) {
                     Log.d("zotero", "found file ${documentFile?.name}")
-                    return openAttachment(documentFile!!.uri, item.data["contentType"]?:"")
+                    return openAttachment(documentFile!!.uri, item.data["contentType"] ?: "")
                 }
             }
-        } else if (storageMode == StorageMode.EXTERNAL_CACHE) {
+        } else {
             // logic using File api is much simpler
-            for (i in directories.indices){
-                var path = directories.slice(i..directories.size-1).joinToString("/")
-                if (path.first() == '/'){
-                   path = path.slice(1..path.length-1)
-                }
+            for (i in directories.indices) {
+                val path = directories.drop(i).joinToString("/")
                 Log.d("zotero", "checking path $path")
-                var document = File(context.externalCacheDir, path)
-                if (document.exists()){
-                    val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.fileprovider",
-                            document
-                        )
-                    } else {
-                        Uri.fromFile(document)
-                    }
-                    return openAttachment(uri, item.data["contentType"]?:"")
+                val document = listOfNotNull(appStorageDir, oldAppStorageDir)
+                    .map { File(it, path) }.firstOrNull { it.exists() }
+                if (document != null) {
+                    return openAttachment(fileProviderUri(document), item.data["contentType"] ?: "")
                 }
             }
-
-
-        }
-        else {
-            throw  NotImplementedError()
         }
 
         return null

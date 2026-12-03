@@ -1,5 +1,8 @@
 package com.mickstarify.zooforzotero
 
+import com.mickstarify.zooforzotero.LibraryActivity.LibraryFilter
+import com.mickstarify.zooforzotero.LibraryActivity.LibrarySearch
+import com.mickstarify.zooforzotero.ZoteroStorage.Database.GroupInfo
 import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
@@ -10,17 +13,10 @@ import javax.inject.Inject
 class PreferenceManager @Inject constructor(context: Context) {
     val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
 
-    fun setSortMethod(method: String) {
-        val sortMethod = stringToSortMethod(method)
-        this.setSortMethod(sortMethod)
-    }
-
-    fun setSortMethod(method: SortMethod) {
-        val methodString = sortMethodToString(method)
-        val editor = sharedPreferences.edit()
-        editor.putString("sort_method", methodString)
-        editor.apply()
-    }
+    /*
+     * Sort and filter are kept per library: My Library under the keys these settings
+     * always had, a group under the same keys with "_group_<id>" appended (libraryKey).
+     */
 
     fun sortMethodToString(method: SortMethod): String {
         return when (method) {
@@ -41,44 +37,139 @@ class PreferenceManager @Inject constructor(context: Context) {
         }
     }
 
-    fun getSortMethod(): SortMethod {
-        val methodString = sharedPreferences.getString("sort_method", "TITLE") ?: "TITLE"
-
+    /** A library's sort; a group never sorted yet uses My Library's. */
+    fun getSortMethod(groupId: Int): SortMethod {
+        val methodString = sharedPreferences.getString(libraryKey("sort_method", groupId), null)
+            ?: sharedPreferences.getString("sort_method", "TITLE") ?: "TITLE"
         return stringToSortMethod(methodString)
     }
 
-    fun isSortedAscendingly(): Boolean {
-        /* We will define ascending as going from smallest to largest. As such, A-Z will be defined
-        * as ascending and  Z-A will be descending.
-        * Similarly, Ascending will refer to older dates to newer ones.
-        * Ascending will be represented as an up arrow.*/
-        val direction = sharedPreferences.getString("SORT_DIRECTION", "DEFAULT")
-        return when (direction) {
-            SORT_METHOD_ASCENDING -> true
-            SORT_METHOD_DESCENDING -> false
-            else -> true // ascending will be default.
+    fun setSortMethod(groupId: Int, method: SortMethod) {
+        sharedPreferences.edit()
+            .putString(libraryKey("sort_method", groupId), sortMethodToString(method)).apply()
+    }
+
+    /**
+     * Ascending is smallest to largest: A–Z, older dates before newer ones. The default.
+     * A group never sorted yet uses My Library's order.
+     */
+    fun isSortedAscendingly(groupId: Int): Boolean {
+        val direction = sharedPreferences.getString(libraryKey("SORT_DIRECTION", groupId), null)
+            ?: sharedPreferences.getString("SORT_DIRECTION", null)
+        return direction != SORT_METHOD_DESCENDING
+    }
+
+    fun setSortAscending(groupId: Int, ascending: Boolean) {
+        sharedPreferences.edit().putString(
+            libraryKey("SORT_DIRECTION", groupId),
+            if (ascending) SORT_METHOD_ASCENDING else SORT_METHOD_DESCENDING
+        ).apply()
+    }
+
+    /** A library's list filter (tags, device state); see LibraryFilter. Empty by default. */
+    fun getLibraryFilter(groupId: Int): LibraryFilter {
+        fun flag(key: String) = sharedPreferences.getBoolean(libraryKey(key, groupId), false)
+        return LibraryFilter(
+            tags = sharedPreferences.getStringSet(libraryKey("library_filter_tags", groupId), null)
+                ?.toSet() ?: emptySet(),
+            pdfOnDevice = flag("library_filter_on_device"), // "PDF downloaded"; the key predates HTML
+            htmlOnDevice = flag("library_filter_html_on_device"),
+            editedHere = flag("library_filter_edited_here"),
+            // the sort dialog's former "only show items with…" options, same keys
+            hasPdf = flag("is_showing_only_with_pdfs"),
+            hasNotes = flag("is_showing_only_with_notes"),
+            hasHtml = flag("library_filter_has_html"),
+            hasOtherAttachment = flag("library_filter_has_other_attachment"),
+        )
+    }
+
+    fun setLibraryFilter(groupId: Int, filter: LibraryFilter) {
+        sharedPreferences.edit()
+            .putStringSet(libraryKey("library_filter_tags", groupId), HashSet(filter.tags))
+            .putBoolean(libraryKey("library_filter_on_device", groupId), filter.pdfOnDevice)
+            .putBoolean(libraryKey("library_filter_html_on_device", groupId), filter.htmlOnDevice)
+            .putBoolean(libraryKey("library_filter_edited_here", groupId), filter.editedHere)
+            .putBoolean(libraryKey("is_showing_only_with_pdfs", groupId), filter.hasPdf)
+            .putBoolean(libraryKey("is_showing_only_with_notes", groupId), filter.hasNotes)
+            .putBoolean(libraryKey("library_filter_has_html", groupId), filter.hasHtml)
+            .putBoolean(libraryKey("library_filter_has_other_attachment", groupId), filter.hasOtherAttachment)
+            .apply()
+    }
+
+    /** Whether the search stays when another collection opens (else it clears); see [getLibrarySearch]. */
+    fun keepSearch(): Boolean = sharedPreferences.getBoolean("keep_search", false)
+
+    /** Whether the filter stays when another collection opens (else it clears). */
+    fun keepFilter(): Boolean = sharedPreferences.getBoolean("keep_filter", false)
+
+    /** Whether a tap on the toolbar's title clears the search and filter. Off: one tap could undo a long filter. */
+    fun titleTapClears(): Boolean = sharedPreferences.getBoolean("title_tap_clears", false)
+
+    /** A library's search, saved like its filter; "" for none. */
+    fun getLibrarySearch(groupId: Int): String =
+        sharedPreferences.getString(libraryKey("library_search", groupId), null) ?: ""
+
+    fun setLibrarySearch(groupId: Int, search: String) {
+        sharedPreferences.edit { putString(libraryKey("library_search", groupId), search) }
+    }
+
+    /** Collections expanded in the sidebar, per library (My Library = NO_GROUP_ID). */
+    fun getSidebarExpandedCollections(groupId: Int): Set<String> =
+        sharedPreferences.getStringSet("sidebar_expanded_collections_$groupId", null)?.toSet()
+            ?: emptySet()
+
+    fun setSidebarExpandedCollections(groupId: Int, keys: Set<String>) {
+        sharedPreferences.edit()
+            .putStringSet("sidebar_expanded_collections_$groupId", HashSet(keys)).apply()
+    }
+
+    /** Like Zotero's View → "Show Items from Subcollections"; off by default, as there. */
+    fun showSubcollectionItems(): Boolean =
+        sharedPreferences.getBoolean("show_subcollection_items", false)
+
+    /** Where the library screen was (library and collection id), to reopen it at startup. */
+    fun getLibraryPlace(): Pair<Int, String>? {
+        val collection = sharedPreferences.getString("library_place_collection", null) ?: return null
+        return Pair(sharedPreferences.getInt("library_place_group", -1), collection)
+    }
+
+    fun setLibraryPlace(groupId: Int, collection: String) {
+        sharedPreferences.edit()
+            .putInt("library_place_group", groupId)
+            .putString("library_place_collection", collection)
+            .apply()
+    }
+
+    /** Whether the sidebar's Group Libraries heading is open. */
+    fun isSidebarGroupsExpanded(): Boolean =
+        sharedPreferences.getBoolean("sidebar_groups_expanded", true)
+
+    fun setSidebarGroupsExpanded(value: Boolean) {
+        sharedPreferences.edit().putBoolean("sidebar_groups_expanded", value).apply()
+    }
+
+    /** A library's "tagColors" setting from Zotero (TagColors.parse reads it); null if none. */
+    fun getTagColors(groupId: Int): String? =
+        sharedPreferences.getString(libraryKey(TAG_COLORS, groupId), null)
+
+    /** Stores the setting; null removes it (not set, or deleted, in Zotero). */
+    fun setTagColors(groupId: Int, json: String?) {
+        sharedPreferences.edit {
+            if (json == null) remove(libraryKey(TAG_COLORS, groupId))
+            else putString(libraryKey(TAG_COLORS, groupId), json)
         }
     }
 
-    fun setSortDirection(direction: String) {
-        if (direction != SORT_METHOD_DESCENDING && direction != SORT_METHOD_ASCENDING) {
-            Log.e(
-                "zotero",
-                "got request to change sort method to $direction which is not understood"
-            )
-            return
-        }
-        val editor = sharedPreferences.edit()
-        editor.putString("SORT_DIRECTION", direction)
-        editor.apply()
+    /** On by default: Zotero keeps no file history, so this is the only undo for an upload. */
+    fun isWebDAVBackupBeforeUploadEnabled(): Boolean {
+        return sharedPreferences.getBoolean("webdav_backup_before_upload", true)
     }
 
-    fun getIsShowingOnlyPdfs(): Boolean {
-        return sharedPreferences.getBoolean("is_showing_only_with_pdfs", false)
-    }
-
-    fun getIsShowingOnlyNotes(): Boolean {
-        return sharedPreferences.getBoolean("is_showing_only_with_notes", false)
+    /** Off by default: group sync needs an API key with group access, and a key
+     *  without it gets HTTP 403 on every group request. Applied at once on returning
+     *  from Settings (LibraryViewModel.setGroupLibrariesEnabled). */
+    fun isGroupLibrarySyncEnabled(): Boolean {
+        return sharedPreferences.getBoolean("group_library_sync_enabled", false)
     }
 
     fun setIsShowingOnlyPdfs(value: Boolean) {
@@ -98,8 +189,8 @@ class PreferenceManager @Inject constructor(context: Context) {
         username: String,
         password: String,
     ) {
+        // doesn't turn WebDAV on: WebDAVSetupDialog does that once the connection test passes
         val editor = sharedPreferences.edit()
-        editor.putBoolean("use_webdav", true)
         editor.putString("webdav_address", address)
         editor.putString("webdav_username", username)
         editor.putString("webdav_password", password)
@@ -113,7 +204,8 @@ class PreferenceManager @Inject constructor(context: Context) {
         editor.putString("webdav_username", "")
         editor.putString("webdav_password", "")
         editor.putBoolean("webdav_allowInsecureSSL", false)
-        editor.putBoolean("webdav_verify_ssl", false)
+        // back to the default: a server set up after this has its certificate checked
+        editor.putBoolean("webdav_verify_ssl", true)
         editor.putBoolean("webdav_add_zotero_to_url", false)
         editor.putString("webdav_auth_mode", "automatic")
 
@@ -231,32 +323,15 @@ class PreferenceManager @Inject constructor(context: Context) {
         return sharedPreferences.getBoolean("attachments_uploading_enabled", true)
     }
 
-    fun firstRunForVersion28(): Boolean {
-        /*check to see if this is the first time the user is opening on version 2.1c (25)*/
-        val firstRun = sharedPreferences.getBoolean("firstrun_version28", true)
-        if (firstRun) {
-            val editor = sharedPreferences.edit()
-            editor.putBoolean("firstrun_version28", false)
-            editor.apply()
-        }
-        return firstRun
+    /** The fields a library search looks in; unset, [LibrarySearch.DEFAULT_FIELDS]. */
+    fun getSearchFields(): Set<LibrarySearch.Field> {
+        val names = sharedPreferences.getStringSet("search_fields", null)
+            ?: return LibrarySearch.DEFAULT_FIELDS
+        return LibrarySearch.Field.entries.filter { it.name in names }.toSet()
     }
 
-    fun firstRunForVersion42(): Boolean {
-        /*check to see if this is the first time the user is opening on version 2.9 (42)*/
-        val firstRun = sharedPreferences.getBoolean("firstrun_version42", true)
-        if (firstRun) {
-            val editor = sharedPreferences.edit()
-            editor.putBoolean("firstrun_version42", false)
-            editor.apply()
-        }
-        return firstRun
-    }
-
-    fun shouldLiveSearch(): Boolean {
-        /* This preference defines whether library search should update as the user types.
-        * This may be problematic for devices with a slow refresh rate or slow IO. */
-        return sharedPreferences.getBoolean("should_live_search", true)
+    fun setSearchFields(fields: Set<LibrarySearch.Field>) {
+        sharedPreferences.edit { putStringSet("search_fields", fields.map { it.name }.toSet()) }
     }
 
     fun hasShownCustomStorageWarning(): Boolean {
@@ -335,6 +410,13 @@ class PreferenceManager @Inject constructor(context: Context) {
     companion object {
         val SORT_METHOD_ASCENDING = "ASCENDING"
         val SORT_METHOD_DESCENDING = "DESCENDING"
+
+        /** Every library's tag colours are stored under keys starting with this. */
+        const val TAG_COLORS = "tag_colors"
+
+        /** The key of a per-library setting: [base] for My Library, suffixed for a group. */
+        fun libraryKey(base: String, groupId: Int): String =
+            if (groupId == GroupInfo.NO_GROUP_ID) base else "${base}_group_$groupId"
     }
 
 }

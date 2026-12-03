@@ -1,58 +1,61 @@
 <resources>
-    <string name="app_name">Zoo for Zotero</string>
-    <string name="title_activity_sync_setup">Sync Setup</string>
-    <string name="title_activity_zotero_api_setup">Zotero API</string>
+    <string name="app_name">Zoot Suit</string>
+    <string name="sync">Sync</string>
+    <string name="search_and_filter_cleared">Search and filter cleared</string>
+    <string name="syncing">Syncing…</string>
+    <string name="pull_to_sync">Pull down to sync</string>
+    <string name="syncing_progress">Syncing %1$d%%</string>
+    <string name="sort">Sort</string>
+    <plurals name="pending_edits">
+        <item quantity="one">%d edit to sync</item>
+        <item quantity="other">%d edits to sync</item>
+    </plurals>
+    <plurals name="selected_items">
+        <item quantity="one">%d selected</item>
+        <item quantity="other">%d selected</item>
+    </plurals>
+    <string name="add_and_remove_tags">Add and remove tags</string>
+    <string name="change_collections">Change collections</string>
+    <string name="manage_attachments">Manage attachments</string>
+    <string name="stop_downloads">Stop downloads</string>
+    <string name="select_all">Select all</string>
+    <string name="invert_selection">Invert selection</string>
+    <string name="start_selection">Select items</string>
+    <string name="end_selection">Stop selecting</string>
+    <string name="title_activity_sync_setup">Sign in</string>
     <string name="title_activity_library">Loading</string>
     <string name="navigation_drawer_open">Open navigation drawer</string>
     <string name="navigation_drawer_close">Close navigation drawer</string>
-    <string name="title_activity_item">ItemActivity</string>
     <string name="hello_blank_fragment">Hello blank fragment</string>
     <string name="search_title">Search</string>
-    <string name="search_hint">Search</string>
     <string name="title_activity_settings">Settings</string>
 
-    <!-- Preference Titles -->
-    <string name="messages_header">Messages</string>
-    <string name="sync_header">Sync</string>
-
-    <!-- Messages Preferences -->
-    <string name="signature_title">Your signature</string>
-    <string name="reply_title">Default reply action</string>
-
-    <!-- Sync Preferences -->
     <string name="settings">Settings</string>
-    <string name="sync_method">Sync Method</string>
     <string name="syncing_header">Syncing</string>
     <string name="title">Title</string>
     <string name="author">Author</string>
-    <string name="library_content_empty_library">This catalog is currently empty.\nPlease refresh your library.</string>
-    <string name="sort_method_title">Library Sorting</string>
     <string name="library_header">Library</string>
-    <string name="unfiled_items">Unfiled Items</string>
-    <string name="my_library">My Library</string>
-    <string name="title_activity_web_davsetup">WebDAV Setup</string>
-    <string name="loading_library_text">Loading your library</string>
-    <string name="setting_sync_attachments_location">Attachments Location</string>
-    <string name="title_activity_attachment_manager">Attachment Downloader</string>
-    <string name="attachment_manager">Attachment Manager</string>
-    <string name="setup_webdav">Setup WebDAV</string>
-    <string name="zotero_save">Zotero Save</string>
-    <string name="loading_your_library">Loading your library</string>
-    <string name="filter">Filter Menu</string>
-    <string name="force_resync">Force Resync</string>
-    <string name="app_frontpage_disclaimer">You must use the official Zotero Account syncing to use this app.</string>
-    <string name="proceed">Proceed</string>
-    <string name="enter_your_zotero_api_key_manually">Enter your Zotero API Key Manually</string>
-    <string name="zotero_account_sync">Zotero Account Sync</string>
-    <string name="pick_your_cloud_storage_provider">Pick your cloud storage provider</string>
-    <string name="catalog_empty">This catalog is empty. If you believe this is an error, please refresh your library.</string>
-    <string name="surname">Surname</string>
-    <string name="firstname">First Name</string>
+    <string name="setting_sync_attachments_location">Attachment folder</string>
+    <string name="filter">Filter</string>
+    <string name="app_frontpage_disclaimer">Zoot Suit syncs with your zotero.org account.</string>
+    <string name="proceed">Continue</string>
+    <string name="clear_filter">Clear filter</string>
     <string name="username">Username</string>
     <string name="password">Password</string>
-    <string name="host_url">Host URL</string>
-    <string name="webdav_config_title">Webdav Server Configuration</string>
-    <string name="advanced_configuration">Advanced Configuration</string>
-    <string name="connect">Connect</string>
-    <string name="save_connect">Save and Connect</string>
+    <string name="host_url">Server address</string>
+    <string name="webdav_http_warning">Not encrypted: your password and files travel in the clear. Use https:// if the server offers it.</string>
+    <string name="webdav_config_title">WebDAV server</string>
+    <string name="advanced_configuration">Advanced</string>
+    <string name="save_connect">Save and connect</string>
+    <string name="webdav_connecting">Connecting…</string>
+    
+    <!-- API Key Setup -->
+    <string name="api_key_instructions_title">How to get your API key</string>
+    <string name="api_key_instructions_steps">1. Open your Zotero account settings\n2. Go to Security\n3. Create a new private key. Allow write access to upload notes and annotated PDFs, and group access to see group libraries.</string>
+    
+    <!-- Privacy Policy -->
+    <string name="privacy_policy">Privacy Policy</string>
+    <string name="terms_of_use">Terms of Use</string>
+    <string name="legal_agreement_prefix">"By using this app, you agree to our "</string>
+    <string name="legal_agreement_middle">" and "</string>
 </resources>

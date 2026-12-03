@@ -1,31 +1,51 @@
 package com.mickstarify.zooforzotero.ZoteroStorage.Database
 
-import android.os.Parcel
 import android.os.Parcelable
 import android.text.Html
 import android.util.Log
 import androidx.room.*
 import com.mickstarify.zooforzotero.ZoteroAPI.Model.Note
-import io.reactivex.Completable
-import io.reactivex.Maybe
-import io.reactivex.Single
+import io.reactivex.rxjava3.core.Completable
+import io.reactivex.rxjava3.core.Maybe
+import io.reactivex.rxjava3.core.Single
 import kotlinx.parcelize.Parcelize
 import java.util.LinkedList
-import java.util.Locale
 
 /*this code is currently inactive. Just part of my project to migrate to sQL rather than using
 * json files for storage. */
 
 @Entity(
     tableName = "ItemInfo", primaryKeys = ["itemKey", "group"],
-    indices = arrayOf(Index(value = ["itemKey"], unique = true))
+    indices = arrayOf(Index(value = ["itemKey"], unique = true), Index(value = ["parent"]))
 )
 @Parcelize
 class ItemInfo(
     @ColumnInfo(name = "itemKey") val itemKey: String,
     @ColumnInfo(name = "group") val groupParent: Int = Collection.NO_GROUP_ID,
     @ColumnInfo(name = "version") val version: Int,
-    @ColumnInfo(name = "deleted") val deleted: Boolean
+    @ColumnInfo(name = "deleted") val deleted: Boolean,
+    // Copies of the item's parentItem, itemType and contentType fields (ItemData), so that
+    // the list's queries find children, attachments and PDFs through ItemInfo alone. Set
+    // where items are written (ZoteroDatabase.writeItem); MIGRATION_9_10 filled them in.
+    @ColumnInfo(name = "parent") val parent: String? = null,
+    @ColumnInfo(name = "itemType") val itemType: String? = null,
+    @ColumnInfo(name = "contentType") val contentType: String? = null,
+    // The item's SortKeys, so that a list is ordered in SQL; null until computed (written
+    // with the item, refreshed by an edit, filled in for items from before MIGRATION_10_11).
+    @ColumnInfo(name = "sortTitle") val sortTitle: String? = null,
+    @ColumnInfo(name = "sortAuthor") val sortAuthor: String? = null,
+    @ColumnInfo(name = "sortDate") val sortDate: String? = null,
+    @ColumnInfo(name = "sortDateAdded") val sortDateAdded: String? = null,
+    // The item's SearchText, so that a search runs in SQL; null until computed, like the
+    // sort keys (items from before MIGRATION_12_13 are filled in when the library opens).
+    // searchAbstract is also null when the abstract needs no folded copy (SearchText).
+    @ColumnInfo(name = "searchTitle") val searchTitle: String? = null,
+    @ColumnInfo(name = "searchCreators") val searchCreators: String? = null,
+    @ColumnInfo(name = "searchYear") val searchYear: String? = null,
+    @ColumnInfo(name = "searchPublication") val searchPublication: String? = null,
+    @ColumnInfo(name = "searchAbstract") val searchAbstract: String? = null,
+    @ColumnInfo(name = "searchTags") val searchTags: String? = null,
+    @ColumnInfo(name = "searchOther") val searchOther: String? = null,
 ) : Parcelable {
 
     //@Relation(entity = ItemData::class, parentColumn = "itemKey", entityColumn = "parent")
@@ -75,15 +95,7 @@ class Item : Parcelable {
         return itemInfo.version
     }
 
-    fun getItemData(key: String): String? {
-        for (itemData in itemData) {
-            if (itemData.name == key) {
-                return itemData.value
-            }
-        }
-        Log.d("zotero", "ItemData with key $key not found in Item .")
-        return null
-    }
+    fun getItemData(key: String): String? = data[key]
 
     val itemKey: String
         get() = itemInfo.itemKey
@@ -95,7 +107,7 @@ class Item : Parcelable {
     var mappedData: MutableMap<String, String>? = null
 
     @delegate:Ignore
-    val data: Map<String, String> by lazy {
+    private val loadedData: Map<String, String> by lazy {
         if (mappedData == null) {
             mappedData = HashMap()
             for (iData in itemData) {
@@ -105,13 +117,40 @@ class Item : Parcelable {
         mappedData!!
     }
 
-    private fun stripHtml(html: String): String {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-            return Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY).toString()
-        } else {
-            return Html.fromHtml(html).toString()
-        }
+    // Set once, from any thread, when the fields left out at startup arrive; see [complete].
+    @Ignore
+    @Volatile
+    private var allData: Map<String, String>? = null
+
+    /** The item's fields; after a startup load, only those the list needs until [hasAllFields]. */
+    val data: Map<String, String>
+        get() = allData ?: loadedData
+
+    /**
+     * False for an item loaded with the list's fields only (startup: a regular item's
+     * ZoteroDatabase.LIST_FIELDS, an attachment's all but its note); the rest follow in the
+     * background (ZoteroDB.loadItemsFromDatabase), or at once for an item that is opened
+     * (ZoteroDB.completeItem). Notes and items loaded any other way have all their fields.
+     */
+    @Ignore
+    @Volatile
+    var hasAllFields: Boolean = true
+
+    /** Adds the fields left out at load; readers see the old or the complete map, never half. */
+    fun complete(rest: List<ItemData>) {
+        if (hasAllFields) return
+        allData = HashMap(loadedData).apply { for (d in rest) put(d.name, d.value) }
+        hasAllFields = true
     }
+
+    /** Replaces the fields after an edit on this device (ItemEditStore); needs [hasAllFields]. */
+    fun replaceData(fields: Map<String, String>) {
+        check(hasAllFields) { "editing $itemKey before its fields have loaded" }
+        allData = HashMap(fields)
+    }
+
+    private fun stripHtml(html: String): String =
+        Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY).toString()
 
     fun getTitle(): String {
         val title = when (itemType) {
@@ -124,7 +163,8 @@ class Item : Parcelable {
             else -> this.data["title"]
         }
 
-        return (title ?: "unknown")
+        // blank fields aren't stored, so a missing title is a blank one
+        return title ?: ""
     }
 
     fun getAuthor(): String {
@@ -136,29 +176,15 @@ class Item : Parcelable {
     }
 
     fun getSortableDateString(): String {
-        val date = getItemData("date") ?: ""
+        val date = data["date"] ?: ""
         if (date == "") {
             return "ZZZZ"
         }
         return date
     }
 
-    /* Matches the query text against the metadata stored in item,
-* checks to see if we can find the text anywhere. Useful for search. */
-    fun query(queryText: String): Boolean {
-        val queryUpper = queryText.toUpperCase(Locale.ROOT)
-
-        return this.itemKey.toUpperCase(Locale.ROOT).contains(queryUpper) ||
-                this.tags.joinToString("_").toUpperCase(Locale.ROOT).contains(queryUpper) ||
-                this.data.values.joinToString("_").toUpperCase(Locale.ROOT).contains(
-                    queryUpper
-                ) || this.creators.map {
-            it.makeString().toUpperCase(Locale.ROOT)
-        }.joinToString("_").contains(queryUpper)
-    }
-
     fun getSortableDateAddedString(): String {
-        return getItemData("dateAdded") ?: "XXXX-XX-XX"
+        return data["dateAdded"] ?: "XXXX-XX-XX"
     }
 
     fun getMd5Key(): String {
@@ -219,6 +245,46 @@ class Item : Parcelable {
         return extension
     }
 
+    /** For a PDF attachment: the key of the item that has it (its parent, or itself if standalone). */
+    fun pdfOwnerKey(): String? {
+        if (!isDownloadable() || data["contentType"] != "application/pdf") return null
+        return data["parentItem"] ?: itemKey
+    }
+
+    /** For an HTML snapshot (not a link to a web page): the key of the item that has it. */
+    fun htmlOwnerKey(): String? {
+        if (itemType != "attachment" || data["contentType"] != "text/html" || isWebLink()) return null
+        return data["parentItem"] ?: itemKey
+    }
+
+    /**
+     * For an attachment that is neither a PDF nor an HTML snapshot, nor a link to a web page
+     * (an EPUB, an image, a Word file...): the key of the item that has it.
+     */
+    fun otherAttachmentOwnerKey(): String? {
+        if (itemType != "attachment" || isWebLink()) return null
+        val type = data["contentType"]
+        if (type == "application/pdf" || type == "text/html") return null
+        return data["parentItem"] ?: itemKey
+    }
+
+    private fun isWebLink() = data["linkMode"] == "linked_url"
+
+    /**
+     * Takes [child] (an item whose parentItem is this one) into [attachments] if it is a
+     * file that can be opened, or into [notes] if it is a note.
+     */
+    fun adoptChild(child: Item) {
+        if (child.isDownloadable()) attachments.add(child)
+        if (child.itemType == "note") {
+            try {
+                notes.add(Note(child))
+            } catch (e: ExceptionInInitializerError) {
+                Log.e("zotero", "error loading note ${child.itemKey} error:${e.message}")
+            }
+        }
+    }
+
     fun getPdfAttachment(): Item? {
         /*
         * If the item has a PDF attachment, this will return it.
@@ -251,7 +317,7 @@ class ItemData(
 )
 
 @Entity(
-    tableName = "ItemCreator", primaryKeys = ["parent", "firstName", "lastName"],
+    tableName = "ItemCreator", primaryKeys = ["parent", "firstName", "lastName", "creatorType"],
     foreignKeys = [ForeignKey(
         entity = ItemInfo::class,
         parentColumns = ["itemKey"],
@@ -288,6 +354,10 @@ data class ItemTag(
     @ColumnInfo(name = "tag") val tag: String
 ) : Parcelable
 
+data class KeyAndParent(val itemKey: String, val parent: String?)
+
+data class TagCount(val tag: String, val count: Int)
+
 @Dao
 interface ItemDao {
     @Transaction
@@ -303,8 +373,127 @@ interface ItemDao {
     fun getItemsForGroup(groupID: Int): Maybe<List<Item>>
 
     @Transaction
-    @Query("SELECT * FROM itemInfo WHERE `group`=${GroupInfo.NO_GROUP_ID} and `deleted`=1")
-    fun getTrashedItemsForUser(): Maybe<List<Item>>
+    @Query("SELECT * FROM itemInfo WHERE `group`=:groupID and `deleted`=1")
+    fun getTrashedItemsForGroup(groupID: Int): Maybe<List<Item>>
+
+    // One query per table for a library's items (not trashed), joined in ZoteroDatabase.loadItems;
+    // Room's @Relation for getItemsForGroup reads the same rows in batches of 999 keys.
+    // The fields loaded at startup: a note's all, an attachment's all but its note (attachment
+    // notes were 7.6 MB of Jim's library and nothing on the list reads them), [names] of other
+    // items. t is the row's item type, found through the (parent, name) key.
+    @Query(
+        "SELECT d.* FROM ItemData d JOIN ItemInfo i ON d.parent = i.itemKey " +
+            "JOIN ItemData t ON t.parent = d.parent AND t.name = 'itemType' " +
+            "WHERE i.`group`=:groupID AND i.`deleted`=0 AND (d.name IN (:names) OR t.value = 'note' " +
+            "OR (t.value = 'attachment' AND d.name <> 'note'))"
+    )
+    fun getListItemDataForGroup(groupID: Int, names: List<String>): List<ItemData>
+
+    // The rest: what getListItemDataForGroup left out.
+    @Query(
+        "SELECT d.* FROM ItemData d JOIN ItemInfo i ON d.parent = i.itemKey " +
+            "JOIN ItemData t ON t.parent = d.parent AND t.name = 'itemType' " +
+            "WHERE i.`group`=:groupID AND i.`deleted`=0 AND d.name NOT IN (:names) AND t.value <> 'note' " +
+            "AND (t.value <> 'attachment' OR d.name = 'note')"
+    )
+    fun getRestOfItemDataForGroup(groupID: Int, names: List<String>): List<ItemData>
+
+    // one item's rest: everything outside [names]; for an attachment that includes fields it
+    // already has, which complete() simply sets again
+    @Query("SELECT * FROM ItemData WHERE parent = :itemKey AND name NOT IN (:names)")
+    fun getRestOfItemData(itemKey: String, names: List<String>): List<ItemData>
+
+    @Query("SELECT * FROM ItemInfo WHERE `group`=:groupID AND `deleted`=0")
+    fun getItemInfosForGroup(groupID: Int): List<ItemInfo>
+
+    @Query("SELECT d.* FROM ItemData d JOIN ItemInfo i ON d.parent = i.itemKey WHERE i.`group`=:groupID AND i.`deleted`=0")
+    fun getItemDataForGroup(groupID: Int): List<ItemData>
+
+    @Query("SELECT c.* FROM ItemCreator c JOIN ItemInfo i ON c.parent = i.itemKey WHERE i.`group`=:groupID AND i.`deleted`=0")
+    fun getCreatorsForGroup(groupID: Int): List<Creator>
+
+    @Query("SELECT t.* FROM ItemTags t JOIN ItemInfo i ON t.parent = i.itemKey WHERE i.`group`=:groupID AND i.`deleted`=0")
+    fun getTagsForGroup(groupID: Int): List<ItemTag>
+
+    @Query("SELECT c.* FROM ItemCollection c JOIN ItemInfo i ON c.itemKey = i.itemKey WHERE i.`group`=:groupID AND i.`deleted`=0")
+    fun getItemCollectionsForGroup(groupID: Int): List<ItemCollection>
+
+    // Items by key, for the list (RoomItemSource). Callers pass at most
+    // ZoteroDatabase.KEY_CHUNK keys: SQLite takes 999 parameters at most.
+    @Query("SELECT * FROM ItemInfo WHERE itemKey IN (:keys)")
+    fun getItemInfos(keys: List<String>): List<ItemInfo>
+
+    // the fields getListItemDataForGroup reads, for [keys]
+    @Query(
+        "SELECT d.* FROM ItemData d JOIN ItemInfo i ON d.parent = i.itemKey WHERE d.parent IN (:keys) " +
+            "AND (d.name IN (:names) OR i.itemType = 'note' OR (i.itemType = 'attachment' AND d.name <> 'note'))"
+    )
+    fun getListItemData(keys: List<String>, names: List<String>): List<ItemData>
+
+    @Query("SELECT * FROM ItemData WHERE parent IN (:keys)")
+    fun getItemData(keys: List<String>): List<ItemData>
+
+    // [names] of [keys], and the text of those that are notes
+    @Query(
+        "SELECT d.* FROM ItemData d JOIN ItemInfo i ON d.parent = i.itemKey WHERE d.parent IN (:keys) " +
+            "AND (d.name IN (:names) OR (d.name = 'note' AND i.itemType = 'note'))"
+    )
+    fun getSomeItemData(keys: List<String>, names: List<String>): List<ItemData>
+
+    @Query("SELECT * FROM ItemCreator WHERE parent IN (:keys)")
+    fun getCreators(keys: List<String>): List<Creator>
+
+    @Query("SELECT * FROM ItemTags WHERE parent IN (:keys)")
+    fun getTags(keys: List<String>): List<ItemTag>
+
+    @Query("SELECT * FROM ItemCollection WHERE itemKey IN (:keys)")
+    fun getItemCollections(keys: List<String>): List<ItemCollection>
+
+    // in table order, the order a whole-library load finds them in
+    @Query("SELECT itemKey FROM ItemInfo WHERE parent IN (:keys) AND deleted = 0 ORDER BY rowid")
+    fun getChildKeys(keys: List<String>): List<String>
+
+    @Query("SELECT itemKey, parent FROM ItemInfo WHERE itemKey IN (:keys) AND deleted = 0")
+    fun getParents(keys: List<String>): List<KeyAndParent>
+
+    @Query(
+        "UPDATE ItemInfo SET sortTitle = :title, sortAuthor = :author, sortDate = :date, sortDateAdded = :dateAdded, " +
+            "searchTitle = :searchTitle, searchCreators = :searchCreators, searchYear = :searchYear, " +
+            "searchPublication = :searchPublication, searchAbstract = :searchAbstract, searchTags = :searchTags, " +
+            "searchOther = :searchOther WHERE itemKey = :itemKey"
+    )
+    fun setKeys(
+        itemKey: String, title: String, author: String, date: String, dateAdded: String,
+        searchTitle: String, searchCreators: String, searchYear: String, searchPublication: String,
+        searchAbstract: String?, searchTags: String, searchOther: String,
+    )
+
+    @Query("SELECT itemKey FROM ItemInfo WHERE `group` = :groupID AND (sortTitle IS NULL OR searchTitle IS NULL)")
+    fun getKeysWithoutKeys(groupID: Int): List<String>
+
+    @Query("SELECT EXISTS (SELECT 1 FROM ItemInfo WHERE `group` = :groupID AND searchTitle IS NULL)")
+    fun lacksSearchText(groupID: Int): Boolean
+
+    @Query("SELECT EXISTS (SELECT 1 FROM ItemInfo WHERE `group` = :groupID AND sortTitle IS NULL)")
+    fun lacksSortKeys(groupID: Int): Boolean
+
+    @Query("SELECT COUNT(*) FROM ItemInfo WHERE `group` = :groupID AND deleted = 0")
+    fun countItems(groupID: Int): Int
+
+    @Query("SELECT itemKey FROM ItemInfo WHERE `group` = :groupID AND deleted = 0 AND parent IS NULL")
+    fun getTopLevelKeys(groupID: Int): List<String>
+
+    // each tag on a library's top-level items, with the number of items carrying it
+    @Query(
+        "SELECT t.tag AS tag, COUNT(DISTINCT t.parent) AS count FROM ItemTags t " +
+            "JOIN ItemInfo i ON i.itemKey = t.parent " +
+            "WHERE i.`group` = :groupID AND i.deleted = 0 AND i.parent IS NULL GROUP BY t.tag"
+    )
+    fun getTagCounts(groupID: Int): List<TagCount>
+
+    /** The tags on [keys] (at most 999 of them, SQLite's limit on API 24), each with how many carry it. */
+    @Query("SELECT tag, COUNT(DISTINCT parent) AS count FROM ItemTags WHERE parent IN (:keys) GROUP BY tag")
+    fun getTagCountsOf(keys: List<String>): List<TagCount>
 
     @Query("SELECT parent from ItemTags where `tag`=:tag")
     fun getItemKeysWithTag(tag: String): Maybe<List<String>>
@@ -341,19 +530,18 @@ interface ItemDao {
     fun insertTags(tags: List<ItemTag>): Completable
 
 
-    @Transaction
     fun insertItem(
         itemInfo: ItemInfo,
         itemDatas: List<ItemData>,
         creators: List<Creator>,
         collections: List<ItemCollection>,
         tags: List<ItemTag>
-    ) {
-        insertItemInfo(itemInfo).blockingAwait()
-        insertItemData(itemDatas).blockingAwait()
-        insertCreators(creators).blockingAwait()
-        insertItemCollections(collections).blockingAwait()
-        insertTags(tags).blockingAwait()
+    ): Completable {
+        return insertItemInfo(itemInfo)
+            .andThen(insertItemData(itemDatas))
+            .andThen(insertCreators(creators))
+            .andThen(insertItemCollections(collections))
+            .andThen(insertTags(tags))
     }
 
 //
@@ -370,7 +558,4 @@ interface ItemDao {
     @Query("DELETE FROM iteminfo WHERE `group`=:groupID")
     fun deleteAllForGroup(groupID: Int): Completable
 
-    @Transaction
-    @Query("DELETE FROM ItemInfo")
-    fun deleteAllItems(): Completable
 }

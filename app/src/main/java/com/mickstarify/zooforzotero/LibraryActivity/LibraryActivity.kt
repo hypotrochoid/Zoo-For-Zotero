@@ -1,272 +1,331 @@
 package com.mickstarify.zooforzotero.LibraryActivity
 
 import android.app.ProgressDialog
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Rect
-import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.util.Log
-import android.util.SparseArray
+import android.view.GestureDetector
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import android.view.animation.Animation
+import android.view.animation.LinearInterpolator
+import android.view.animation.RotateAnimation
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
+import com.mickstarify.zooforzotero.SyncSetup.domain.AuthenticationStorageImpl
+import com.mickstarify.zooforzotero.SyncSetup.SyncSetupActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.ActionBarDrawerToggle
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SearchView
+import androidx.appcompat.widget.Toolbar
+
 import androidx.core.content.getSystemService
 import androidx.core.view.GravityCompat
-import androidx.core.view.iterator
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.ViewModelProvider
-import androidx.navigation.NavController
-import androidx.navigation.fragment.NavHostFragment
-import com.google.android.material.navigation.NavigationView
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
-import com.mickstarify.zooforzotero.AttachmentManager.AttachmentManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.mickstarify.zooforzotero.LibraryActivity.Fragments.LibraryListFragment
+import com.mickstarify.zooforzotero.LibraryActivity.Fragments.LibraryLoadingScreen
 import com.mickstarify.zooforzotero.LibraryActivity.ItemView.ItemAttachmentEntry
 import com.mickstarify.zooforzotero.LibraryActivity.ItemView.ItemViewFragment
 import com.mickstarify.zooforzotero.LibraryActivity.Notes.NoteInteractionListener
 import com.mickstarify.zooforzotero.LibraryActivity.Notes.NoteView
+import com.mickstarify.zooforzotero.LibraryActivity.Notes.editNoteAsText
+import com.mickstarify.zooforzotero.LibraryActivity.ViewModels.AttachmentStates
 import com.mickstarify.zooforzotero.LibraryActivity.ViewModels.LibraryListViewModel
+import com.mickstarify.zooforzotero.LibraryActivity.ViewModels.LibraryLoadingScreenViewModel
 import com.mickstarify.zooforzotero.R
+import com.mickstarify.zooforzotero.ZoteroAPI.Syncing.SyncStatus
 import com.mickstarify.zooforzotero.SettingsActivity
 import com.mickstarify.zooforzotero.ZoteroAPI.Model.Note
-import com.mickstarify.zooforzotero.ZoteroStorage.Database.Collection
-import com.mickstarify.zooforzotero.ZoteroStorage.Database.GroupInfo
+import com.mickstarify.zooforzotero.ZoteroStorage.AttachmentLocalState
 import com.mickstarify.zooforzotero.ZoteroStorage.Database.Item
+import com.mickstarify.zooforzotero.ZoteroStorage.Downloads.AttachmentCounts
+import com.mickstarify.zooforzotero.ZoteroStorage.Downloads.AttachmentKind
 import dagger.hilt.android.AndroidEntryPoint
 
 private const val TAG = "LibraryActivity"
 
 @AndroidEntryPoint
 class LibraryActivity : AppCompatActivity(),
-    NavigationView.OnNavigationItemSelectedListener,
-
+    SidebarAdapter.Listener,
     ItemViewFragment.OnItemFragmentInteractionListener,
     ItemAttachmentEntry.OnAttachmentFragmentInteractionListener,
-    NoteInteractionListener {
+    NoteInteractionListener,
+    LibraryScreen {
 
-    private val MENU_ID_UNFILED_ITEMS: Int = 1
-    private val MENU_ID_TRASH: Int = 2
-    private val MENU_ID_MY_PUBLICATIONS = 3
-
-    private val MENU_ID_COLLECTIONS_OFFSET: Int = 10
-
-    lateinit var presenter: LibraryActivityPresenter
+    private lateinit var viewModel: LibraryViewModel
     private var itemView: ItemViewFragment? = null
 
-    lateinit var navController: NavController
-    lateinit var navHostFragment: NavHostFragment
-
-    // used to "uncheck" the last pressed menu item if we change via code.
-    private var currentPressedMenuItem: MenuItem? = null
 
     private lateinit var libraryListViewModel: LibraryListViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // white status bar icons: the toolbar colour shows through the status bar
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
+
         super.onCreate(savedInstanceState)
+
+        // Without a stored login the library can't be built (its API client needs
+        // the API key). MainActivity checks this, but the activity is also reachable
+        // from recents or its exported filter intent after the login was removed.
+        if (!AuthenticationStorageImpl(this).hasCredentials()) {
+            startActivity(Intent(this, SyncSetupActivity::class.java))
+            finish()
+            return
+        }
+
         setContentView(R.layout.activity_library)
+
+        // Back closes the sidebar, else steps back through the library (Back twice at
+        // the top exits). A callback rather than onBackPressed(): with targetSdk 36,
+        // Android 16 no longer calls onBackPressed() and Back would just close the app.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val drawer = findViewById<DrawerLayout>(R.id.drawerlayout_library)
+                if (drawer.isDrawerOpen(GravityCompat.START)) {
+                    drawer.closeDrawer(GravityCompat.START)
+                } else if (libraryListViewModel.isSelecting()) {
+                    libraryListViewModel.changeSelection { end() }
+                } else {
+                    viewModel.backButtonPressed()
+                }
+            }
+        })
+
+        setupToolbar()
 
         libraryListViewModel = ViewModelProvider(this).get(LibraryListViewModel::class.java)
 
-        navHostFragment =
-            supportFragmentManager.findFragmentById(R.id.nav_host_fragment_container) as NavHostFragment
-        navController = navHostFragment.navController
-
         this.setupActionbar()
-        val navigationView = findViewById<NavigationView>(R.id.nav_view_library)
-        navigationView.setNavigationItemSelectedListener(this)
 
-        presenter = LibraryActivityPresenter(this, this)
+        initUI()
+        viewModel = ViewModelProvider(this).get(LibraryViewModel::class.java)
+        viewModel.commands.attach(this, this)
+        viewModel.attach(
+            libraryListViewModel,
+            ViewModelProvider(this).get(LibraryLoadingScreenViewModel::class.java)
+        )
 
-        navController.addOnDestinationChangedListener { _, destination, _ ->
-            when (destination.id) {
-                R.id.libraryListFragment -> {
-                    libraryListScreenShown()
-                }
-
-                R.id.libraryLoadingScreen -> {
-                    libraryLoadingScreenShown()
-                }
-
-                else -> {
-                    throw (NotImplementedError("Error screen $destination not handled."))
-                }
+        // LibraryViewModel's state outlives this activity; a recreated one just renders it
+        viewModel.title.observe(this) { showTitle() }
+        viewModel.subtitle.observe(this) { showTitle() }
+        libraryListViewModel.getSelection().observe(this) { showSelectionMode(it.active, it.isEmpty()) }
+        viewModel.sidebar.observe(this) { showSidebar(it) }
+        viewModel.pendingEdits.observe(this) { showPendingEdits(it) }
+        viewModel.syncStatus.observe(this) { showSyncStatus(it) }
+        viewModel.downloadProgress.observe(this) { showDownloads(it) }
+        libraryListViewModel.getItems().observe(this) { pages ->
+            val none = pages.size == 0 && !viewModel.isListNarrowed()
+            // set with the place, before its list arrives
+            val canSelect = pages.size > 0 && libraryListViewModel.selectable
+            val narrowedNow = viewModel.isListNarrowed()
+            if (none != nothingToNarrow || canSelect != listSelectable || narrowedNow != narrowed) {
+                nothingToNarrow = none
+                listSelectable = canSelect
+                narrowed = narrowedNow
+                invalidateOptionsMenu()
             }
         }
-
-        libraryListViewModel.getOnBarcodeScanButtonPressed().observe(this) {
-            if (!it) {
-                return@observe
-            }
-            handleBarcodeScanRequest()
-        }
+        // the loading screen until the library is open; a recreated activity gets its
+        // fragment back from the FragmentManager, then the observer finds it in place
+        if (viewModel.screen.value == null) showScreen(AvailableScreens.LIBRARY_LOADING_SCREEN)
+        viewModel.screen.observe(this) { showScreen(it!!) }
     }
 
-    private val barcodeLauncher = registerForActivityResult(
-        ScanContract()
-    ) {
-        if (it.contents != null) {
-            Log.i(TAG, "scanned barcode: ${it.contents}")
-            libraryListViewModel.scannedBarcodeNumber(it.contents)
+    // the place on screen holds nothing and no search or filter narrows it (an empty trash,
+    // say): search, filter and sort have nothing to work on, so they're hidden
+    private var nothingToNarrow = false
+
+    // the list on screen has items and isn't the trash: Select items is offered
+    private var listSelectable = false
+
+    // a search or filter is set: a tap on the title can clear them (titleTapClears)
+    private var narrowed = false
+
+    private var selecting = false
+    // selecting with nothing chosen: the bulk actions are hidden
+    private var selectedNone = true
+
+    /**
+     * The toolbar in selection mode: the count chosen for a title, ✕ to end it in place of
+     * the drawer's button, Select all and Invert as buttons, and the bulk actions in the menu. The drawer is locked shut, so
+     * the list (and the selection) stay where they are.
+     */
+    private fun showSelectionMode(on: Boolean, none: Boolean) {
+        if (none != selectedNone) {
+            selectedNone = none
+            if (on == selecting) invalidateOptionsMenu()
+        }
+        if (on != selecting) {
+            selecting = on
+            findViewById<DrawerLayout>(R.id.drawerlayout_library).setDrawerLockMode(
+                if (on) DrawerLayout.LOCK_MODE_LOCKED_CLOSED else DrawerLayout.LOCK_MODE_UNLOCKED
+            )
+            mDrawerToggle.isDrawerIndicatorEnabled = !on
+            // the drawer's button names itself again when it comes back
+            if (on) supportActionBar?.setHomeActionContentDescription(R.string.end_selection)
+            invalidateOptionsMenu()
+        }
+        showTitle()
+    }
+
+    private fun showTitle() {
+        val actionBar = supportActionBar ?: return
+        if (selecting) {
+            val count = libraryListViewModel.getSelection().value!!.size
+            actionBar.title = resources.getQuantityString(R.plurals.selected_items, count, count)
+            actionBar.subtitle = null
         } else {
-            Log.e(TAG, "error scanning barcode.")
+            actionBar.title = viewModel.title.value
+            actionBar.subtitle = viewModel.subtitle.value
         }
-    }
-
-    private fun handleBarcodeScanRequest() {
-        barcodeLauncher.launch(ScanOptions().apply {
-            setDesiredBarcodeFormats(ScanOptions.EAN_13)
-            setPrompt("Scan a barcode")
-            setBarcodeImageEnabled(true)
-            setBeepEnabled(true)
-            setOrientationLocked(false)
-        })
     }
 
     private fun libraryLoadingScreenShown() {
-        supportActionBar?.title = "Loading"
-        mDrawerToggle.isDrawerIndicatorEnabled = true
+        mDrawerToggle.isDrawerIndicatorEnabled = !selecting
         supportActionBar?.setDisplayHomeAsUpEnabled(false)
     }
 
     private fun libraryListScreenShown() {
-        supportActionBar?.title = "Library"
-        mDrawerToggle.isDrawerIndicatorEnabled = true
+        mDrawerToggle.isDrawerIndicatorEnabled = !selecting
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
     }
 
-    lateinit var collectionsMenu: Menu
-    lateinit var sharedCollections: Menu
+    private val sidebarAdapter = SidebarAdapter(this)
+    private lateinit var sidebar: RecyclerView
 
-    fun initUI() {
+    private fun initUI() {
         setupActionbar()
-        val navigationView = findViewById<NavigationView>(R.id.nav_view_library)
-        navigationView.setCheckedItem(R.id.my_library)
-        collectionsMenu = navigationView.menu.addSubMenu(
-            R.id.group_collections,
-            Menu.NONE,
-            Menu.NONE,
-            "Collections"
-        )
-
-        // add our "unfiled items" entry
-        navigationView.menu.add(R.id.group_other, MENU_ID_UNFILED_ITEMS, Menu.NONE, "Unfiled Items")
-            .setIcon(R.drawable.baseline_description_24).isCheckable = true
-
-        // add our "My Publications" entry
-        navigationView.menu.add(
-            R.id.group_other,
-            MENU_ID_MY_PUBLICATIONS,
-            Menu.NONE,
-            "My Publications"
-        )
-            .setIcon(R.drawable.baseline_book_24).isCheckable = true
-
-        // add our "Trash" entry
-        navigationView.menu.add(R.id.group_other, MENU_ID_TRASH, Menu.NONE, "Trash")
-            .setIcon(R.drawable.baseline_delete_24).isCheckable = true
-
-
-
-        sharedCollections = navigationView.menu.addSubMenu(
-            R.id.group_shared_collections,
-            Menu.NONE,
-            Menu.NONE,
-            "Group Libraries"
-        )
-
-        navController.navigate(R.id.libraryListFragment)
-    }
-
-    val collectionKeyByMenuId = SparseArray<String>()
-
-    fun addNavigationEntry(collection: Collection, parent: String) {
-        // we will add a collection to the menu, with the following menu ID.
-        val menuId = MENU_ID_COLLECTIONS_OFFSET + collectionKeyByMenuId.size()
-        collectionKeyByMenuId.put(menuId, collection.key)
-
-        collectionsMenu.add(R.id.group_collections, menuId, Menu.NONE, collection.name)
-            .setIcon(R.drawable.ic_folder_black_24dp).isCheckable = true
-    }
-
-    fun highlightMenuItem(state: LibraryModelState) {
-        /* Given some collection name / group name, highlight that corresponding item.
-        * Needed for back button, whereby the app loads a prior state and needs the UI
-        * to reflect this change with respect to the item selected.  */
-
-        currentPressedMenuItem?.let {
-            it.isChecked = false
+        sidebar = findViewById(R.id.sidebar)
+        sidebar.layoutManager = LinearLayoutManager(this)
+        sidebar.adapter = sidebarAdapter
+        // A closed drawer is still laid out, rows and all, in the first frame, which then
+        // waits for them. The rows are made once the main thread is idle after it, or when
+        // the drawer starts to open, whichever comes first.
+        sidebar.visibility = View.GONE
+        val showSidebarRows = { sidebar.visibility = View.VISIBLE }
+        Looper.myQueue().addIdleHandler { showSidebarRows(); false }
+        findViewById<DrawerLayout>(R.id.drawerlayout_library).addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
+            override fun onDrawerStateChanged(newState: Int) {
+                if (newState != DrawerLayout.STATE_IDLE) showSidebarRows()
+            }
+        })
+        findViewById<View>(R.id.sidebar_settings).setOnClickListener {
+            findViewById<DrawerLayout>(R.id.drawerlayout_library).closeDrawer(GravityCompat.START)
+            startActivity(Intent(this, SettingsActivity::class.java))
         }
+        val statusBarStrip = findViewById<View>(R.id.sidebar_status_bar)
+        val footer = findViewById<View>(R.id.sidebar_footer)
+        val padding = sidebar.paddingTop
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.sidebar_container)) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            statusBarStrip.layoutParams.height = bars.top
+            statusBarStrip.requestLayout()
+            // the footer, last, keeps clear of the navigation bar
+            sidebar.updatePadding(top = bars.top + padding)
+            footer.updatePadding(bottom = bars.bottom + padding)
+            insets
+        }
+    }
 
-        if (state.isUsingGroup()) {
-            for (menuItem: MenuItem in sharedCollections) {
-                if (menuItem.title.toString() == state.currentGroup.name) {
-                    menuItem.isChecked = true
-                    currentPressedMenuItem = menuItem
-                    break
+    /**
+     * Shows [screen], the list or the loading screen, as the only fragment in the
+     * container, without a back stack: Back is ours (handleOnBackPressed). Replacing the
+     * loading screen fades, as the navigation graph's action did.
+     */
+    private fun showScreen(screen: AvailableScreens) {
+        val fragments = supportFragmentManager
+        val current = fragments.findFragmentById(R.id.nav_host_fragment_container)
+        if (current?.tag != screen.name) {
+            val fragment = when (screen) {
+                AvailableScreens.LIBRARY_LOADING_SCREEN -> LibraryLoadingScreen()
+                AvailableScreens.LIBRARY_LISTVIEW_SCREEN -> LibraryListFragment()
+            }
+            fragments.beginTransaction()
+                .setCustomAnimations(android.R.anim.fade_in, android.R.anim.fade_out)
+                .replace(R.id.nav_host_fragment_container, fragment, screen.name)
+                .commitNow()
+        }
+        when (screen) {
+            AvailableScreens.LIBRARY_LOADING_SCREEN -> libraryLoadingScreenShown()
+            AvailableScreens.LIBRARY_LISTVIEW_SCREEN -> libraryListScreenShown()
+        }
+    }
+
+    private var sidebarSelection: String? = null
+
+    /**
+     * Redraws the sidebar; see [SidebarRows]. When the selection moved (Back, a search
+     * result), scrolls the new one into view; expanding or collapsing doesn't scroll.
+     */
+    fun showSidebar(rows: List<SidebarRow>) {
+        val selected = rows.indexOfFirst { it.isCurrent }
+        val selection = rows.getOrNull(selected)?.id
+        val moved = selection != sidebarSelection
+        sidebarSelection = selection
+        sidebarAdapter.submitList(rows) {
+            if (!moved || selected < 0) return@submitList
+            (sidebar.layoutManager as LinearLayoutManager).let {
+                if (selected < it.findFirstCompletelyVisibleItemPosition() ||
+                    selected > it.findLastCompletelyVisibleItemPosition()
+                ) {
+                    it.scrollToPosition(selected)
                 }
             }
-            return
-        }
-
-        val menuItem: MenuItem? = if (state.currentCollection == "all") {
-            val navigationView = findViewById<NavigationView>(R.id.nav_view_library)
-            navigationView.menu.findItem(R.id.my_library)
-        } else if (state.currentCollection == "unfiled_items") {
-            val navigationView = findViewById<NavigationView>(R.id.nav_view_library)
-            navigationView.menu.findItem(MENU_ID_UNFILED_ITEMS)
-        } else if (state.currentCollection == "zooforzotero_my_publications") {
-            val navigationView = findViewById<NavigationView>(R.id.nav_view_library)
-            navigationView.menu.findItem(MENU_ID_MY_PUBLICATIONS)
-        } else if (state.currentCollection == "zooforzotero_Trash") {
-            val navigationView = findViewById<NavigationView>(R.id.nav_view_library)
-            navigationView.menu.findItem(MENU_ID_TRASH)
-        } else {
-            // if it reaches here that means it's a collection.
-            val index = collectionKeyByMenuId.indexOfValue(state.currentCollection)
-            if (index >= 0) {
-                val menuId = collectionKeyByMenuId.keyAt(index)
-                collectionsMenu.findItem(menuId)
-            } else {
-                null
-            }
-        }
-        menuItem?.isChecked = true
-        menuItem?.let {
-            currentPressedMenuItem = it
         }
     }
 
-    /* Shows a shared Collection (group) on the sidebar. */
-    fun addSharedCollection(groupInfo: GroupInfo) {
-        val navigationView = findViewById<NavigationView>(R.id.nav_view_library)
-        sharedCollections.add(
-            R.id.group_shared_collections,
-            Menu.NONE,
-            Menu.NONE,
-            groupInfo.name
-        )
-            .setIcon(R.drawable.ic_folder_black_24dp).isCheckable = true
+    private fun closeSidebar() {
+        findViewById<DrawerLayout>(R.id.drawerlayout_library).closeDrawer(GravityCompat.START)
     }
 
-    fun clearSidebar() {
-        collectionsMenu.clear()
+    override fun onLibrarySelected(groupId: Int) {
+        closeSidebar()
+        viewModel.openLibrary(groupId)
+    }
+
+    override fun onGroupsToggled() {
+        viewModel.toggleSidebarGroups()
+    }
+
+    override fun onCollectionSelected(key: String) {
+        closeSidebar()
+        viewModel.setCollection(key)
+    }
+
+    override fun onCollectionToggled(key: String) {
+        viewModel.toggleSidebarCollection(key)
+    }
+
+    override fun onViewSelected(view: SidebarView) {
+        closeSidebar()
+        when (view) {
+            SidebarView.UNFILED -> viewModel.setCollection(view.collectionId)
+            SidebarView.MY_PUBLICATIONS -> viewModel.openMyPublications()
+            SidebarView.TRASH -> viewModel.openTrash()
+        }
     }
 
     fun showFilterMenu() {
-        LibraryFilterMenuDialog(this, { presenter.redisplayItems() }).show()
+        LibrarySortDialog(this, viewModel.currentLibraryId()) { viewModel.redisplayItems() }.show()
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -275,76 +334,322 @@ class LibraryActivity : AppCompatActivity(),
         }
 
         when (item.itemId) {
+            R.id.selection_tags -> viewModel.loadSelectedTags { tags ->
+                if (isFinishing || isDestroyed) return@loadSelectedTags
+                val count = libraryListViewModel.getSelection().value!!.size
+                val libraryTags = BulkTagsDialog(this, count, tags, viewModel.currentTagColors()) { add, remove ->
+                    viewModel.editSelectedTags(add, remove)
+                }.show()
+                viewModel.loadTags { all -> libraryTags(all.map { it.first }) }
+            }
+            R.id.selection_collections -> {
+                val collections = viewModel.collectionsForPicker()
+                if (collections.isEmpty()) {
+                    SelectionDialogs(this).noCollections()
+                } else viewModel.loadSelectedCollections { topLevel, counts ->
+                    if (isFinishing || isDestroyed) return@loadSelectedCollections
+                    if (topLevel == 0) {
+                        makeToastAlert("Attachments and notes can't be in collections: they go with their parent.")
+                        return@loadSelectedCollections
+                    }
+                    BulkCollectionsDialog(this, topLevel, collections, counts, viewModel.currentCollection()?.first) { add, remove ->
+                        viewModel.editSelectedCollections(add, remove)
+                    }.show()
+                }
+            }
+            R.id.selection_attachments -> viewModel.countSelectedAttachments { counts ->
+                showManageAttachments(libraryListViewModel.getSelection().value!!.size, listed = false, counts)
+            }
+            R.id.manage_attachments -> {
+                val count = viewModel.listedKeys().size
+                viewModel.countListedAttachments { counts -> showManageAttachments(count, listed = true, counts) }
+            }
+            R.id.select_all -> libraryListViewModel.changeSelection { selectAll(it) }
+            R.id.invert_selection -> libraryListViewModel.changeSelection { invert(it) }
+            R.id.end_selection -> afterMenuCloses { libraryListViewModel.changeSelection { end() } }
+            R.id.start_selection -> afterMenuCloses { libraryListViewModel.startSelecting() }
+
             R.id.filter_menu -> {
                 showFilterMenu()
             }
 
-            R.id.settings -> {
-                val intent = Intent(this, SettingsActivity::class.java)
-                startActivity(intent)
+            R.id.search -> {
+                viewModel.warmSearchIndex()
+                LibrarySearchDialog(this, viewModel.currentSearch()) { viewModel.search(it) }.show()
             }
 
-            R.id.attachment_manager -> {
-                val intent = Intent(this, AttachmentManager::class.java)
-                startActivity(intent)
-            }
-
-            R.id.force_resync -> {
-                presenter.requestForceResync()
+            R.id.library_filter -> {
+                viewModel.loadTags { tags ->
+                    if (isFinishing || isDestroyed) return@loadTags
+                    LibraryFilterDialog(this, viewModel.getLibraryFilter(), tags, viewModel.currentTagColors()) {
+                        viewModel.setLibraryFilter(it)
+                    }.show()
+                }
             }
 
             android.R.id.home -> {
-                onBackPressed()
+                // ✕ while selecting; Back clears the selection then
+                onBackPressedDispatcher.onBackPressed()
             }
 
         }
         return super.onOptionsItemSelected(item)
     }
 
-    lateinit var searchView: SearchView
+    /**
+     * Runs [action] once the menu it was chosen from has faded. Selection mode swaps the
+     * whole menu: swapped at once, the closing menu showed the other mode's items.
+     */
+    private fun afterMenuCloses(action: () -> Unit) {
+        val toolbar = findViewById<Toolbar>(R.id.toolbar)
+        toolbar.dismissPopupMenus()
+        toolbar.postDelayed(action, resources.getInteger(android.R.integer.config_shortAnimTime).toLong())
+    }
+
+    private var pendingEdits = 0
+
+    /** Edits waiting to go up: the toolbar's sync icon has a dot; its dialog lists them. */
+    fun showPendingEdits(count: Int) {
+        if (count == pendingEdits) return
+        pendingEdits = count
+        invalidateOptionsMenu()
+    }
+
+    // "Syncing n%" while a sync runs (the turning icon's tooltip), else null; in place of the edit count
+    private var syncLabel: String? = null
+    // "Downloading 3 of 12" while bulk downloads work, else null: the icon turns for them too
+    private var downloadLabel: String? = null
+    private val busyLabel get() = syncLabel ?: downloadLabel
+
+    private fun showSyncStatus(status: SyncStatus?) {
+        val label = status?.takeIf { it.running }?.let { running ->
+            running.percent()?.let { getString(R.string.syncing_progress, it) }
+                ?: getString(R.string.syncing)
+        }
+        if ((label == null) != (syncLabel == null)) {
+            // The display stays on while a sync runs: once it sleeps, Doze cuts the
+            // network off within minutes and a first sync of a large library stops.
+            if (label != null) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            val wasTurning = busyLabel != null
+            syncLabel = label
+            // the sync a pull asked for has started: its own icon takes over
+            if (label != null) stopPullTurning()
+            if (wasTurning != (busyLabel != null)) invalidateOptionsMenu() else relabelSyncIcon()
+        } else if (label != syncLabel) {
+            // only the count: rebuilding the menu for each page would close it while open
+            syncLabel = label
+            relabelSyncIcon()
+        }
+        if (status != null) syncDialog?.update(status)
+    }
+
+    /**
+     * The bulk downloads' progress, or null when none are at work: the sync icon turns
+     * while they work, their progress its tooltip unless a sync runs; the sync dialog
+     * shows it with Stop downloads.
+     */
+    private fun showDownloads(status: String?) {
+        syncDialog?.showDownloads(status)
+        if (status == downloadLabel) return
+        val wasTurning = busyLabel != null
+        downloadLabel = status
+        if (wasTurning != (busyLabel != null)) invalidateOptionsMenu() else relabelSyncIcon()
+    }
+
+    // the turning icon's words changed, not whether it turns
+    private fun relabelSyncIcon() {
+        val label = busyLabel ?: return
+        syncIcon?.let { labelSyncIcon(it, label) }
+    }
+
+    private var syncIcon: View? = null
+
+    // How far the list is pulled down to sync (1 = far enough), null when it isn't: the
+    // sync icon shows the pull, so one icon shows it from the pull to the sync's end.
+    private var pull: Float? = null
+    // let go far enough: the icon turns until the sync's status arrives, else not for long
+    private var pullTurning = false
+    private val pullTurningTimeout = Runnable { pullTurning = false; invalidateOptionsMenu() }
+
+    /** The list is pulled [fraction] of the way to a sync (PullToSyncLayout). */
+    fun showPull(fraction: Float) {
+        if (busyLabel != null || pullTurning || fraction <= 0f) return // already turning
+        val starting = pull == null
+        pull = fraction
+        if (starting) invalidateOptionsMenu() else syncIcon?.let { turnWithPull(it, fraction) }
+    }
+
+    /** The pull ended; [sync]: far enough, a sync was asked for. */
+    fun endPull(sync: Boolean) {
+        if (pull == null) return
+        pull = null
+        if (sync && busyLabel == null) {
+            pullTurning = true
+            window.decorView.postDelayed(pullTurningTimeout, 5000)
+        }
+        invalidateOptionsMenu()
+    }
+
+    private fun stopPullTurning() {
+        pullTurning = false
+        window.decorView.removeCallbacks(pullTurningTimeout)
+    }
+
+    /** The still sync icon, turned and faded in as far as the list is pulled. */
+    private fun pullSyncIcon(fraction: Float): View =
+        layoutInflater.inflate(R.layout.sync_status_action, null).apply {
+            labelSyncIcon(this, getString(R.string.pull_to_sync))
+            turnWithPull(this, fraction)
+        }
+
+    /** The sync button while nothing runs: the sync icon, still, with a dot while edits wait. */
+    private fun stillSyncIcon(): View =
+        layoutInflater.inflate(R.layout.sync_status_action, null).apply {
+            this as ImageView
+            if (pendingEdits > 0) setImageResource(R.drawable.sync_with_edits_24)
+            labelSyncIcon(this, if (pendingEdits > 0)
+                resources.getQuantityString(R.plurals.pending_edits, pendingEdits, pendingEdits)
+            else getString(R.string.sync))
+        }
+
+    // anticlockwise like the turning icon, three quarters of a turn on the way; far enough
+    // it snaps to a whole turn, the angle the turning icon then starts from
+    private fun turnWithPull(icon: View, fraction: Float) {
+        icon.rotation = if (fraction >= 1f) -360f else -270f * fraction
+        icon.alpha = 0.4f + 0.6f * fraction.coerceAtMost(1f)
+    }
+
+    /** The sync button while a sync or bulk downloads run: the sync icon turning. */
+    private fun turningSyncIcon(): View =
+        layoutInflater.inflate(R.layout.sync_status_action, null).apply {
+            labelSyncIcon(this, busyLabel ?: getString(R.string.syncing))
+            // anticlockwise, the way the icon's arrows point
+            startAnimation(RotateAnimation(
+                0f, -360f, Animation.RELATIVE_TO_SELF, 0.5f, Animation.RELATIVE_TO_SELF, 0.5f
+            ).apply {
+                duration = 1200
+                repeatCount = Animation.INFINITE
+                interpolator = LinearInterpolator()
+            })
+        }
+
+    // an action view shows no title: the label goes to TalkBack. A tap opens the sync
+    // dialog (edits waiting, last sync, what runs, Sync now) in every state; a pull of the
+    // list syncs at once.
+    private fun labelSyncIcon(icon: View, label: String?) {
+        icon.contentDescription = label
+        icon.setOnClickListener { showSyncDialog() }
+    }
+
+    // open while the user reads it; redrawn as the sync goes on
+    private var syncDialog: SyncDialog? = null
+
+    /** The sync dialog (SyncDialog): the sync button tapped. */
+    private fun showSyncDialog() {
+        syncDialog?.dismiss()
+        syncDialog = SyncDialog(
+            this,
+            details = viewModel::syncDetails,
+            lastSynced = viewModel::lastSyncedLine,
+            editCount = { pendingEdits },
+            describeEdits = { onResult ->
+                viewModel.describePendingEdits { if (!isFinishing && !isDestroyed) onResult(it) }
+            },
+            syncNow = viewModel::requestLibraryRefresh,
+            stopDownloads = viewModel::stopDownloads,
+        ).apply { show(viewModel.syncStatus.value, viewModel.downloadProgress.value) }
+    }
+
+    private var manageAttachmentsDialog: ManageAttachmentsDialog? = null
+
+    /** "Manage attachments" for [count] items, the selection or ([listed]) the whole list. */
+    private fun showManageAttachments(count: Int, listed: Boolean, counts: Map<AttachmentKind, AttachmentCounts>) {
+        if (isFinishing || isDestroyed) return
+        manageAttachmentsDialog = ManageAttachmentsDialog(this, count, listed, counts,
+            onDownload = { viewModel.downloadAttachments(it) },
+            onRemove = { files -> confirmRemoveFiles(files) },
+        ).apply { show() }
+    }
+
+    /** Removes [files] from this device after asking, saying which have edits not uploaded. */
+    private fun confirmRemoveFiles(files: List<Item>) {
+        viewModel.findEditedFiles(files) { edited ->
+            if (isFinishing || isDestroyed) return@findEditedFiles
+            SelectionDialogs(this).confirmDelete(files, edited, viewModel.chosenAttachmentFolder()) { viewModel.deleteLocalFiles(it) }
+        }
+    }
+
+    override fun onDestroy() {
+        window.decorView.removeCallbacks(pullTurningTimeout)
+        syncDialog?.dismiss() // its window would leak with the activity (rotation)
+        manageAttachmentsDialog?.dismiss()
+        super.onDestroy()
+    }
+
+    /** Attachment keys whose file is on this device / has edits to sync, for the list's PDF icons. */
+    override fun showAttachmentStates(onDevice: Set<String>, edited: Set<String>) {
+        libraryListViewModel.setAttachmentStates(AttachmentStates(onDevice, edited))
+    }
+
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         super.onCreateOptionsMenu(menu)
-        menuInflater.inflate(R.menu.activity_library_actionbar, menu)
+        menuInflater.inflate(
+            if (selecting) R.menu.library_selection else R.menu.activity_library_actionbar, menu
+        )
         return true
     }
 
-    override fun onNavigationItemSelected(item: MenuItem): Boolean {
-        Log.d("zotero", "pressed ${item.groupId} - ${item.itemId}")
-        currentPressedMenuItem?.let {
-            it.isChecked = false
+    // here rather than in onCreateOptionsMenu: LibraryListFragment re-inflates the menu after it
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        // the actions need something selected; choosing (select all, invert) stays
+        menu.setGroupVisible(R.id.selection_edits, viewModel.canEditItems() && !selectedNone)
+        menu.setGroupVisible(R.id.selection_files, !selectedNone)
+        // the sync button, at any width and always first, so it never moves: turning while a
+        // sync or bulk downloads run, following the list while it's pulled down to sync, else
+        // still (with a dot while edits wait)
+        val turning = busyLabel != null || pullTurning
+        val pulled = pull?.takeIf { !turning }
+        menu.findItem(R.id.sync)?.apply {
+            title = busyLabel ?: getString(R.string.sync)
+            // A view removed mid-animation is drawn by its parent until the animation ends,
+            // which this one never does: stop the old icon before the menu drops it.
+            syncIcon?.clearAnimation()
+            syncIcon = when {
+                turning -> turningSyncIcon()
+                pulled != null -> pullSyncIcon(pulled)
+                else -> stillSyncIcon()
+            }
+            actionView = syncIcon
         }
-
-        currentPressedMenuItem = item
-        if (item.itemId == R.id.my_library) {
-            presenter.setCollection("all", fromNavigationDrawer = true)
-        } else if (item.itemId == MENU_ID_UNFILED_ITEMS) {
-            presenter.setCollection("unfiled_items", fromNavigationDrawer = true)
-        } else if (item.itemId == MENU_ID_MY_PUBLICATIONS) {
-            presenter.openMyPublications()
-        } else if (item.itemId == MENU_ID_TRASH) {
-            presenter.openTrash()
-        } else if (item.groupId == R.id.group_shared_collections) {
-            // this is the id that refers to group libraries
-            presenter.openGroup(item.title.toString())
-        } else if (item.groupId == R.id.group_collections) {
-            // this is the id that refers to user collections. The term "group collections" is misleading.
-            presenter.setCollection(collectionKeyByMenuId[item.itemId], fromNavigationDrawer = true)
+        // Android caps the toolbar's buttons by its width, and the sync icon takes a place:
+        // search (and filter, from 600dp wide) keep theirs beside it rather than move to the
+        // menu. Narrower, filter and sort are in the menu always, so they don't move.
+        menu.findItem(R.id.search)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        if (resources.getBoolean(R.bool.sort_filter_in_toolbar)) {
+            menu.findItem(R.id.library_filter)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         } else {
-            Log.e("zotero", "error unhandled menuitem. ${item.title}")
+            menu.findItem(R.id.library_filter)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+            menu.findItem(R.id.filter_menu)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         }
-        val drawer = findViewById<DrawerLayout>(R.id.drawerlayout_library)
-        drawer.closeDrawer(GravityCompat.START)
-        // shouldnt be neccessary but there was a bug where android wouldn't highlight on certain occassions
-        item.isChecked = true
-        return true
+        for (id in listOf(R.id.search, R.id.library_filter, R.id.filter_menu)) {
+            menu.findItem(id)?.isVisible = !nothingToNarrow
+        }
+        menu.findItem(R.id.start_selection)?.isVisible = listSelectable
+        // not in the trash, whose items' files aren't counted
+        menu.findItem(R.id.manage_attachments)?.isVisible = listSelectable
+        return super.onPrepareOptionsMenu(menu)
     }
 
-    fun createErrorAlert(title: String, message: String, onClick: () -> Unit) {
+    override fun createErrorAlert(title: String, message: String, onClick: () -> Unit) {
         val alert = AlertDialog.Builder(this)
         alert.setIcon(R.drawable.ic_error_black_24dp)
         alert.setTitle(title)
         alert.setMessage(message)
-        alert.setPositiveButton("Ok") { _, _ -> onClick() }
+        alert.setPositiveButton("OK") { _, _ -> onClick() }
         try {
             alert.show()
         } catch (exception: WindowManager.BadTokenException) {
@@ -364,6 +669,8 @@ class LibraryActivity : AppCompatActivity(),
 
         mDrawerToggle.isDrawerIndicatorEnabled = true
         mDrawerToggle.isDrawerSlideAnimationEnabled = true
+        // the button while items are selected (showSelectionMode)
+        mDrawerToggle.setHomeAsUpIndicator(R.drawable.baseline_close_24)
 
         drawer.addDrawerListener(mDrawerToggle)
         mDrawerToggle.syncState()
@@ -383,11 +690,7 @@ class LibraryActivity : AppCompatActivity(),
         mDrawerToggle.syncState()
     }
 
-    fun setTitle(title: String) {
-        supportActionBar?.title = title
-    }
-
-    fun showItemDialog(
+    override fun showItemDialog(
     ) {
         itemView = ItemViewFragment()
         val fm = supportFragmentManager
@@ -395,17 +698,17 @@ class LibraryActivity : AppCompatActivity(),
 
     }
 
-    fun showNote(note: Note) {
+    override fun showNote(note: Note) {
         val noteView = NoteView(this, note, this)
         noteView.show()
     }
 
-    fun closeItemView() {
+    override fun closeItemView() {
         itemView?.dismiss()
         itemView = null
     }
 
-    fun showLoadingAlertDialog(message: String) {
+    override fun showLoadingAlertDialog(message: String) {
         if (progressDialog == null) {
             progressDialog = ProgressDialog(this)
         }
@@ -415,7 +718,7 @@ class LibraryActivity : AppCompatActivity(),
 
     }
 
-    fun hideLoadingAlertDialog() {
+    override fun hideLoadingAlertDialog() {
         progressDialog?.hide()
         progressDialog = null
     }
@@ -424,12 +727,12 @@ class LibraryActivity : AppCompatActivity(),
     var progressDialog: ProgressDialog? = null
 
     @Suppress("DEPRECATION")
-    fun updateAttachmentDownloadProgress(progress: Int, total: Int) {
+    override fun updateAttachmentDownloadProgress(progress: Int, total: Int) {
         if (progressDialog == null) {
             progressDialog = ProgressDialog(this)
-            progressDialog?.setTitle("Downloading File")
+            progressDialog?.setTitle("Downloading")
             progressDialog?.setButton("Cancel") { dialogInterface, _ ->
-                presenter.cancelAttachmentDownload()
+                viewModel.cancelAttachmentDownload()
             }
         }
         if (true) { // if (total == 0) {
@@ -444,41 +747,44 @@ class LibraryActivity : AppCompatActivity(),
                 }
             }
 
-            progressDialog?.setMessage("Downloading your Attachment. $progressString")
+            progressDialog?.setMessage(progressString.ifEmpty { "Starting…" })
         }
         progressDialog?.show()
     }
 
-    fun hideAttachmentDownloadProgress() {
+    override fun hideAttachmentDownloadProgress() {
         progressDialog?.hide()
         progressDialog = null
     }
 
     var uploadProgressDialog: ProgressDialog? = null
-    fun showAttachmentUploadProgress(attachment: Item) {
-        uploadProgressDialog = ProgressDialog(this)
-        uploadProgressDialog?.setTitle("Uploading Attachment")
-        uploadProgressDialog?.setMessage(
-            "Uploading ${attachment.data["filename"]}. " +
-                    "This may take a while, do not close the app."
+    override fun showAttachmentUploadProgress(attachment: Item, position: Int, total: Int) {
+        if (uploadProgressDialog == null) {
+            uploadProgressDialog = ProgressDialog(this)
+            uploadProgressDialog?.isIndeterminate = true
+            uploadProgressDialog?.setCancelable(false)
+        }
+        uploadProgressDialog?.setTitle(
+            if (total == 1) "Uploading" else "Uploading $position of $total"
         )
-        uploadProgressDialog?.isIndeterminate = true
+        uploadProgressDialog?.setMessage(
+            "${attachment.data["filename"] ?: attachment.getTitle()}\n\nKeep the app open until it finishes."
+        )
         uploadProgressDialog?.show()
     }
 
-    fun hideAttachmentUploadProgress() {
-        uploadProgressDialog?.hide()
+    override fun hideAttachmentUploadProgress() {
+        uploadProgressDialog?.dismiss()
         uploadProgressDialog = null
     }
 
-    fun createYesNoPrompt(
+    override fun createYesNoPrompt(
         title: String,
         message: String, yesText: String, noText: String,
         onYesClick: () -> Unit,
         onNoClick: () -> Unit
     ) {
         val alert = AlertDialog.Builder(this)
-        alert.setIcon(R.drawable.ic_error_black_24dp)
         alert.setTitle(title)
         alert.setMessage(message)
         alert.setPositiveButton(yesText) { _, _ -> onYesClick() }
@@ -492,27 +798,56 @@ class LibraryActivity : AppCompatActivity(),
 
     /* Is called by the fragment when an attachment is openned by the user. */
     override fun openAttachmentFileListener(item: Item) {
-        presenter.openAttachment(item)
+        viewModel.openAttachment(item)
     }
 
-    override fun forceUploadAttachmentListener(item: Item) {
-        presenter.uploadAttachment(item)
+
+    override fun describeAttachment(item: Item, onState: (AttachmentLocalState) -> Unit) {
+        viewModel.describeAttachment(item, onState)
+    }
+
+    /**
+     * Long-press menu for an attachment, from the library list's PDF icon and from the
+     * item view. A plain tap opens it (fetching Zotero's latest version first).
+     */
+    /** The actions that apply to [item]'s file as it stands (AttachmentMenu), worked out first. */
+    override fun showAttachmentMenu(item: Item) {
+        viewModel.describeAttachment(item) { state ->
+            if (isFinishing || isDestroyed) return@describeAttachment
+            val actions = AttachmentMenu.actions(
+                state, item.data["linkMode"],
+                canUpload = viewModel.canUploadAttachments(), canCheck = viewModel.canEditItems(),
+            )
+            try {
+                AlertDialog.Builder(this)
+                    .setTitle(item.data["filename"] ?: item.getTitle())
+                    .setItems(actions.map { it.label }.toTypedArray()) { _, which ->
+                        when (actions[which]) {
+                            AttachmentMenu.Action.OPEN -> viewModel.openAttachment(item)
+                            // each checks Zotero's version first and acts on what it finds
+                            AttachmentMenu.Action.DOWNLOAD, AttachmentMenu.Action.CHECK_NEWER,
+                            AttachmentMenu.Action.DOWNLOAD_NEWER, AttachmentMenu.Action.DOWNLOAD_ZOTEROS ->
+                                viewModel.downloadAttachmentOnly(item)
+                            AttachmentMenu.Action.UPLOAD -> viewModel.uploadChanges(item)
+                            AttachmentMenu.Action.DELETE -> viewModel.deleteLocalAttachment(item)
+                        }
+                    }.show()
+            } catch (exception: WindowManager.BadTokenException) {
+                Log.e("zotero", "cannot show attachment menu")
+            }
+        }
     }
 
     override fun openLinkedAttachmentListener(item: Item) {
-        presenter.openAttachment(item)
+        viewModel.openAttachment(item)
     }
 
-    override fun deleteLocalAttachment(item: Item) {
-        presenter.deleteLocalAttachment(item)
-        Toast.makeText(this, "Deleted attachment ${item.getTitle()}", Toast.LENGTH_SHORT).show()
-    }
 
     override fun onListFragmentInteraction(item: Item?) {
         Log.d("zotero", "got onListFragmentInteraction from item ${item?.itemKey}")
     }
 
-    fun makeToastAlert(message: String) {
+    override fun makeToastAlert(message: String) {
         val toast = Toast.makeText(this, message, Toast.LENGTH_LONG)
         toast.show()
     }
@@ -520,11 +855,6 @@ class LibraryActivity : AppCompatActivity(),
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         Log.d(packageName, "got intent ${intent.action} $intent")
-        if (intent.action == ACTION_FILTER) {
-            val query = intent.getStringExtra(EXTRA_QUERY) ?: ""
-            Log.d(packageName, "got intent for library filter $query")
-            presenter.filterEntries(query)
-        }
     }
 
     override fun onPause() {
@@ -533,9 +863,8 @@ class LibraryActivity : AppCompatActivity(),
     }
 
     override fun onPostResume() {
-        Log.e("zotero", "post-resumed")
         super.onPostResume()
-        presenter.onResume()
+        viewModel.onResume()
     }
 
     override fun onRestoreInstanceState(savedInstanceState: Bundle) {
@@ -548,69 +877,36 @@ class LibraryActivity : AppCompatActivity(),
         Log.d("zotero", "onResume called.")
     }
 
-    override fun onNoteCreate(note: Note) {
-        presenter.createNote(note)
-    }
+    override fun onNoteAdd(item: Item, text: String) = viewModel.addNote(item, text)
 
     override fun onNoteEdit(note: Note) {
-        presenter.modifyNote(note)
+        viewModel.modifyNote(note)
     }
 
     override fun onNoteDelete(note: Note) {
-        presenter.deleteNote(note)
-    }
-
-    private var doubleBackToExitPressedOnce = false
-    override fun onBackPressed() {
-        presenter.backButtonPressed()
-        Handler().postDelayed(Runnable { doubleBackToExitPressedOnce = false }, 2000)
-    }
-
-    companion object {
-        const val ACTION_FILTER =
-            "com.mickstarify.zooforzotero.intent.action.LIBRARY_FILTER_INTENT"
-        const val EXTRA_QUERY = "com.mickstarify.zooforzotero.intent.EXTRA_QUERY_TEXT"
-        private const val ACTIVITY_RESULT_REQUEST_BARCODE_SCANNER_CODE = 10
+        viewModel.deleteNote(note)
     }
 
     override fun deleteNote(note: Note) {
-        presenter.deleteNote(note)
+        viewModel.deleteNote(note)
     }
 
     override fun editNote(note: Note) {
-        presenter.modifyNote(note)
+        editNoteAsText(this, note) { edited -> viewModel.modifyNote(edited) }
     }
 
-    override fun shareText(shareText: String) {
-        /* Used to share zotero items. */
+    override fun onTagAdd(item: Item, tag: String) = viewModel.editTag(item, tag, add = true)
 
-        val sendIntent: Intent = Intent().apply {
-            action = Intent.ACTION_SEND
-            putExtra(Intent.EXTRA_TEXT, shareText)
-            type = "text/plain"
-        }
-        val shareIntent = Intent.createChooser(sendIntent, null)
-        startActivity(shareIntent)
-    }
+    override fun onTagRemove(item: Item, tag: String) = viewModel.editTag(item, tag, add = false)
 
-    override fun onTagOpenListener(tag: String) {
-        presenter.onTagOpen(tag)
-    }
+    override fun canEditItems(): Boolean = viewModel.canEditItems()
 
-    fun getCurrentScreen(): AvailableScreens {
-        return when (navController.currentDestination?.id) {
-            R.id.libraryListFragment -> AvailableScreens.LIBRARY_LISTVIEW_SCREEN
-            R.id.libraryLoadingScreen -> AvailableScreens.LIBRARY_LOADING_SCREEN
-            else -> throw (Exception("Unknown current screen ${navController.currentDestination}"))
-        }
-    }
+    override fun libraryTags(onResult: (List<String>) -> Unit) =
+        viewModel.loadTags { tags -> onResult(tags.map { it.first }) }
 
-    fun openZoteroSaveForQuery(query: String) {
-        val url = "https://www.zotero.org/save?q=$query"
-        val intent = Intent(Intent.ACTION_VIEW)
-        intent.data = Uri.parse(url)
-        startActivity(intent)
-    }
+    override fun tagColors(): TagColors = viewModel.currentTagColors()
+
+    override fun hasPendingEdits(item: Item): Boolean = viewModel.hasPendingEdits(item)
 
     // this  lets keyboard close when clicked in backgroud
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -629,6 +925,29 @@ class LibraryActivity : AppCompatActivity(),
             }
         }
         return super.dispatchTouchEvent(event)
+    }
+
+    private fun setupToolbar() {
+        val toolbar = findViewById<Toolbar>(R.id.toolbar)
+        setSupportActionBar(toolbar)
+        // on the toolbar's title (not a button): a double tap goes back to the list's top; a
+        // single tap, if Settings say so, clears the search and filter (confirmed: not the
+        // first tap of a double)
+        val taps = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (!narrowed || selecting || !viewModel.titleTapClears()) return false
+                viewModel.clearSearchAndFilter()
+                makeToastAlert(getString(R.string.search_and_filter_cleared))
+                return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                (supportFragmentManager.findFragmentByTag(AvailableScreens.LIBRARY_LISTVIEW_SCREEN.name)
+                        as? LibraryListFragment)?.scrollToTop()
+                return true
+            }
+        })
+        toolbar.setOnTouchListener { _, event -> taps.onTouchEvent(event); false }
     }
 }
 

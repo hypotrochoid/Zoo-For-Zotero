@@ -1,72 +1,75 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
-                                                   xmlns:app="http://schemas.android.com/apk/res-auto"
-                                                   xmlns:tools="http://schemas.android.com/tools"
-                                                   android:layout_width="match_parent"
-                                                   android:layout_height="match_parent"
-                                                   android:id="@+id/sync_setup_layout"
-                                                   tools:context=".SyncSetup.SyncSetupView"
-                                                   tools:layout_editor_absoluteX="0dp"
-                                                   tools:layout_editor_absoluteY="81dp">
+<!-- The first screen: the two ways to sign in, the policies, Continue. -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/sync_setup_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
 
-    <TextView
-            android:id="@+id/textView"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="24dp"
-            android:layout_marginTop="16dp"
-            android:text="@string/pick_your_cloud_storage_provider"
-            app:layout_constraintLeft_toLeftOf="parent"
-            app:layout_constraintTop_toTopOf="parent" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="24dp">
 
-    <RadioGroup
-            android:id="@+id/radiogroup_cloudproviders"
+        <ImageView
+            android:layout_width="156dp"
+            android:layout_height="156dp"
+            android:layout_marginTop="32dp"
+            android:background="@drawable/sign_in_logo_background"
+            android:contentDescription="Zoot Suit logo"
+            android:src="@drawable/icon_glyph" />
+
+        <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            app:layout_constraintTop_toBottomOf="@+id/textView"
-            android:layout_marginLeft="16dp"
-            app:layout_constraintLeft_toLeftOf="parent">
+            android:layout_marginBottom="16dp"
+            android:gravity="center"
+            android:text="Welcome to Zoot Suit"
+            android:textAppearance="@style/TextAppearance.MaterialComponents.Headline5"
+            android:textSize="28sp"
+            android:textStyle="bold" />
 
-        <RadioButton
-                android:id="@+id/radio_zotero"
-                android:textSize="24dp"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:drawableLeft="@mipmap/ic_zoterosync"
-                android:text="@string/zotero_account_sync" />
+        <include
+            android:id="@+id/sign_in_option_zotero"
+            layout="@layout/sign_in_option" />
 
-        <RadioButton
-                android:id="@+id/radio_zotero_manual_apikey"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:drawableLeft="@mipmap/ic_zoterosync_grey"
-                android:text="@string/enter_your_zotero_api_key_manually"
-                android:textSize="24dp" />
-    </RadioGroup>
+        <include
+            android:id="@+id/sign_in_option_api_key"
+            layout="@layout/sign_in_option" />
 
-    <Button
-            android:id="@+id/btn_sync_proceed"
-            android:enabled="false"
+        <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="32dp"
-            android:layout_marginRight="32dp"
-            android:padding="12dp"
-            android:text="@string/proceed"
-            app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintRight_toRightOf="parent" />
-
-    <TextView
-            android:id="@+id/textView3"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="48dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginTop="32dp"
+            android:layout_marginEnd="16dp"
+            android:gravity="center"
             android:text="@string/app_frontpage_disclaimer"
-            app:layout_constraintEnd_toEndOf="@+id/btn_sync_proceed"
-            app:layout_constraintHorizontal_bias="0.0"
-            app:layout_constraintStart_toStartOf="@+id/radiogroup_cloudproviders"
-            app:layout_constraintTop_toBottomOf="@+id/radiogroup_cloudproviders" />
+            android:textAppearance="@style/TextAppearance.MaterialComponents.Body2" />
 
+        <TextView
+            android:id="@+id/sync_setup_legal"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="16dp"
+            android:gravity="center"
+            android:textAppearance="@style/TextAppearance.MaterialComponents.Body2" />
 
-</androidx.constraintlayout.widget.ConstraintLayout>
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/sync_setup_continue"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="32dp"
+            android:text="@string/proceed"
+            android:letterSpacing="0"
+            android:textAllCaps="false"
+            android:textSize="16sp"
+            app:cornerRadius="28dp" />
+    </LinearLayout>
+</ScrollView>

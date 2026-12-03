@@ -1,11 +1,21 @@
 package com.mickstarify.zooforzotero.ZoteroStorage.Database
 
-import androidx.room.*
+import androidx.room.ColumnInfo
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Entity
+import androidx.room.Ignore
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
 import com.mickstarify.zooforzotero.ZoteroAPI.Model.CollectionPOJO
-import io.reactivex.Completable
-import io.reactivex.Maybe
-import io.reactivex.Single
-import java.util.*
+import io.reactivex.rxjava3.core.Completable
+import io.reactivex.rxjava3.core.Maybe
+import io.reactivex.rxjava3.core.Single
+import java.util.LinkedList
 
 @Entity(tableName = "Collections")
 class Collection(
@@ -80,6 +90,9 @@ interface CollectionDao {
 
     @Delete
     fun delete(collection: Collection)
+
+    @Query("DELETE FROM Collections WHERE `group`=:groupID")
+    fun deleteForGroup(groupID: Int)
 
     @Transaction
     @Query("DELETE FROM Collections where `key`=:collectionKey")

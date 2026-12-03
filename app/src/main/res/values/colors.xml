@@ -1,6 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="colorPrimary">#008577</color>
-    <color name="colorPrimaryDark">#00574B</color>
-    <color name="colorAccent">#D81B60</color>
+    <color name="colorPrimary">#3F3577</color>
+    <color name="colorPrimaryDark">#2B2350</color>
+    <!-- the theme's colorPrimary and colorAccent (dialog buttons and section headers,
+         checkboxes, switches, settings categories): the brand purple on light surfaces,
+         a light tint of it in dark mode (values-night), where the brand purple is
+         unreadable. Toolbars keep the brand purple in both. -->
+    <color name="themePrimary">#3F3577</color>
+    <color name="themeOnPrimary">#FFFFFF</color>
+    <!-- the sidebar's selected row: themePrimary at 12% (20% in dark mode) -->
+    <color name="sidebarSelected">#1F3F3577</color>
+    <!-- a row selected in the library list, as the sidebar's selected row -->
+    <color name="listSelected">@color/sidebarSelected</color>
+    <!-- badges on the library list's PDF icon -->
+    <color name="attachmentOnDevice">#2E7D32</color>
+    <color name="attachmentEdited">#E65100</color>
+    <!-- sign-in: the selected option (as the launcher icon's background) and the
+         instructions panel -->
+    <color name="signInSelected">#2B2350</color>
+    <color name="signInOnSelected">#FFFFFF</color>
+    <color name="signInPanel">#F3EFF6</color>
 </resources>

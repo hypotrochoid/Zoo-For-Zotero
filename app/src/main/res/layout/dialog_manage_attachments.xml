@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Manage attachments" (ManageAttachmentsDialog): what the selection's files are, a box
+     per kind (PDFs, HTML snapshots, others) with how many are on this device; that part
+     scrolls. Under it Download and
+     Remove, with their counts in words, and Close (DialogActions: on one line if they fit). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/DialogBody">
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <!-- what the buttons act on: "Applies to 10,306 items: all those listed" -->
+            <TextView
+                android:id="@+id/textView_attachments_scope"
+                style="@style/DialogLead" />
+
+            <TextView
+                android:id="@+id/textView_attachments_hint"
+                style="@style/DialogHint" />
+
+            <!-- a CheckBox per kind, added in code -->
+            <LinearLayout
+                android:id="@+id/layout_attachment_kinds"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+        </LinearLayout>
+    </ScrollView>
+
+    <com.mickstarify.zooforzotero.common.DialogActions
+        android:id="@+id/dialog_actions"
+        style="@style/DialogActions">
+        <!-- act on the ticked kinds; text and enabled state set in code -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/button_download_attachments"
+            style="@style/DialogAction"
+            android:text="Download" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/button_remove_attachments"
+            style="@style/DialogAction.Other"
+            android:text="Remove" />
+    </com.mickstarify.zooforzotero.common.DialogActions>
+</LinearLayout>

@@ -1,96 +1,98 @@
+# Zoot Suit
 
-# Zoo for Zotero [![Build Status](https://travis-ci.org/mickstar/Zoo-For-Zotero.svg?branch=master)](https://travis-ci.org/mickstar/Zoo-For-Zotero) [![Codacy Badge](https://api.codacy.com/project/badge/Grade/80b55ec190444aab978050ad03a7b4b5)](https://www.codacy.com/manual/mickstar/Zoo-For-Zotero?utm_source=github.com&amp;utm_medium=referral&amp;utm_content=mickstar/Zoo-For-Zotero&amp;utm_campaign=Badge_Grade)
+Zoot Suit is an Android app for your Zotero library. It keeps a copy of the library on
+your phone or tablet, so you can browse and search it and open the files you have
+downloaded without a connection, and it sends what you change on the device back to
+Zotero: PDFs you annotate in a PDF app, notes, tags and collections. Files sync through
+Zotero Storage or your own WebDAV server.
 
-  
-
-[<img src="https://play.google.com/intl/en_us/badges/images/generic/en_badge_web_generic.png"
-
-alt="Download from Google Play"
-
-height="80">](https://play.google.com/store/apps/details?id=com.mickstarify.zooforzotero)
-
-  
-
-Zoo for Zotero is an Android application for viewing zotero libraries.
-
-  
-
-<img src="github/screenshot1.png" width="280"/> <img src="github/screenshot2.png" width="280"/> <img src="github/screenshot3.png" width="280" />
-
-  
+It is a modified version of [Zoo for Zotero](https://github.com/mickstar/Zoo-For-Zotero)
+by Michael Johnston, forked at v4.0.0 (commit `0261040`) in October 2026. What changed:
+[Differences from Zoo for Zotero](docs/differences-from-zoo.md).
 
 ## Features
 
-- Material Design
+- Browse, search, filter and sort your library and group libraries, online or offline,
+  with the full collection tree in the sidebar.
+- Edit PDFs in any PDF app that saves to the file; the next sync uploads them to Zotero
+  Storage or your WebDAV server, without overwriting a newer version made elsewhere.
+- Add notes, tags and items to collections, offline too; changes made elsewhere are
+  kept (My Library only).
+- Select many items at once to tag them, file them, or download or remove their
+  attachments in the background.
+- Built for large libraries (tested with 18,000 items): a fast first sync that resumes
+  if interrupted, with progress in the toolbar. Tap the toolbar's sync button or pull the
+  list down to sync; a dot on the button shows edits waiting to go up.
+- A list you can set up: compact rows, the year and journal or publisher beside the
+  creator, and the tags you coloured in Zotero as dots, emoji tags as emoji. Light and
+  dark themes. Runs on Android 7 and later.
 
-- Support for organization via Collections, including subcollections
+## Status
 
-- Supports two way syncing of attachments for (including WebDav)
+Early test releases. Tested on devices running Android 7.0 and Android 14, with
+attachments stored on WebDAV. Zotero File Storage works but has had less testing.
+Android 16 has been checked on an emulator (library, search, filter, sort, sync);
+Android 15 not yet. Signing in with an API key and with your Zotero account (OAuth)
+have both been tested.
 
-- Support for viewing group libraries
+## Known limitations
 
-- Supports the creating, editing and deleting Zotero's notes
+- Edits to attachments in group libraries are not uploaded.
+- No adding items: use Zotero itself. The upstream ISBN scanner and share target
+  are removed.
+- Of an item's metadata, only tags and collections can be edited.
+- No tablet-specific layouts yet.
 
-- Flexible searching of your library
+## Install
 
-- Written in Kotlin using the MVP design pattern for a fast native experience
+1. Download the APK from [Releases](https://github.com/jimmerricks/zoot-suit/releases).
+2. Check it (optional): its SHA-256 is listed with each release, and every release is
+   signed with the same certificate:
+   ```
+   SHA-256: FA:92:B9:89:83:CB:8A:21:78:32:FA:8E:3B:E5:D3:E2:25:75:41:5F:67:29:93:91:91:60:36:A4:04:AC:D5:36
+   ```
+   `apksigner verify --print-certs zoot-suit-*.apk` shows the certificate of a
+   downloaded file.
+3. Allow installs from your browser or file manager when Android asks, and open the APK.
+4. Sign in with your Zotero account or an API key, then set up WebDAV in Settings if
+   you use it.
 
-- Currently readonly, but have plans allow for editing in the future
-
-- Support for the Zotero Account Sync service
-
-  
-
-## Libraries utilised
-
-- Dagger2
-
-- RxJava2
-
-- Room
-
-- Retrofit
-
-- And more, the full list can be found in the app.gradle.
-
-## Guides
-
- [Instructions for using Syncthing](https://github.com/arpsoid/zoo-syncthing/blob/main/README.md)
-
-## How to Contribute
-
-Any contributions, whether it be pull requests or even suggestions are welcome!
-
-I am kind of busy but I will get to it!
-
-  
+To edit PDFs you need a PDF app that saves changes back to the file it opened.
 
 ## Building
 
-* Provide your own Zotero api key/secret in the apikeys.properties file.
+1. Copy `apikeys.properties.example` to `apikeys.properties` and add a Zotero OAuth
+   key and secret from [zotero.org/oauth/apps](https://www.zotero.org/oauth/apps).
+   Without them, sign-in works with an API key only.
+2. `./gradlew assembleDebug` builds `se.jmwhite.zootsuit.debug`, which installs beside the
+   release app.
+3. `./gradlew assembleRelease` signs with the keystore named in `keystore.properties`
+   (or in the file `$KEYSTORE_PROPERTIES` points to): keys `storeFile`,
+   `storePassword`, `keyAlias`, `keyPassword`. Without it the APK is unsigned.
 
-* Provide your own google services api (otherwise replace firebase with a stubs library)
+Requires JDK 17 or newer. Planned work is in [docs/roadmap.md](docs/roadmap.md);
+signing and releases in [docs/releases.md](docs/releases.md); changes per release in
+[docs/changelog.md](docs/changelog.md).
 
-  
+## Reporting problems
 
-  
+Open an issue on [GitHub](https://github.com/jimmerricks/zoot-suit/issues) with your
+Android version, device, and whether you use WebDAV or Zotero File Storage.
 
-## License
+## Licence and policies
 
-* The application is released fully under GPLv3
+- **Licence:** GPLv3, see [LICENSE](LICENSE). Upstream ships no licence file; its
+  author states GPLv3 in its terms of use.
+  The item-type icons come from Zotero under the AGPLv3, which section 13 of the GPLv3
+  lets this app combine with; they stay under the AGPLv3.
+- [Privacy policy](https://jimmerricks.github.io/zoot-suit/privacy-policy.html)
+- [Terms of use](https://jimmerricks.github.io/zoot-suit/terms-of-use.html)
 
-* This application is 100% Free with no ads!
+## Credits
 
-* We utilise graphical resources directly from the desktop zotero client.
-
-  
-
-  
-
-Credits:
-
-- Michael Johnston <michael.johnston29@gmail.com>
-
-  
-
-This is a third party zotero client and is not affiliated with Zotero.
+- [Michael Johnston](https://github.com/mickstar): Zoo for Zotero
+- Zotero graphical resources: [zotero.org](https://www.zotero.org) (Roy Rosenzweig
+  Center for History and New Media)
+- Item-type and attachment icons: Zotero 7's, from
+  [zotero/zotero](https://github.com/zotero/zotero/tree/main/chrome/skin/default/zotero/item-type)
+  (Corporation for Digital Scholarship, AGPLv3), converted to Android vector drawables

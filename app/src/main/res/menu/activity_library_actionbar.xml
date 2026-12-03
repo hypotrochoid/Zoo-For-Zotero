@@ -2,36 +2,46 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <!-- the sync button, always first, its look and words set in onPrepareOptionsMenu
+         (an action view): still, with a dot while edits wait; turning while a sync or bulk
+         downloads run. A tap shows the sync dialog (with Sync now); a pull of the list syncs -->
     <item
-        android:id="@+id/filter_menu"
-        android:icon="@drawable/baseline_filter_list_white_24"
-        android:title="@string/filter"
-        app:showAsAction="collapseActionView|ifRoom" />
+        android:id="@+id/sync"
+        android:title="@string/sync"
+        app:showAsAction="always" />
 
     <item
         android:id="@+id/search"
         android:icon="@drawable/baseline_search_white_24"
         android:title="@string/search_title"
-        app:actionViewClass="androidx.appcompat.widget.SearchView"
-        app:showAsAction="collapseActionView|ifRoom" />
-
+        app:showAsAction="ifRoom" />
 
     <item
-        android:id="@+id/settings"
-        android:icon="@drawable/baseline_settings_applications_white_24"
-        android:title="@string/settings"
-        app:showAsAction="collapseActionView" />
+        android:id="@+id/library_filter"
+        android:icon="@drawable/baseline_filter_list_white_24"
+        android:title="@string/filter"
+        app:showAsAction="ifRoom" />
 
     <item
-        android:id="@+id/attachment_manager"
-        android:icon="@drawable/baseline_settings_applications_white_24"
-        android:title="@string/attachment_manager"
-        app:showAsAction="collapseActionView" />
+        android:id="@+id/filter_menu"
+        android:icon="@drawable/ic_sort_white_24"
+        android:title="@string/sort"
+        app:showAsAction="ifRoom" />
 
+
+    <!-- the same as a long press on an item, with nothing chosen yet; first of the menu's
+         own entries (filter and sort, above, are toolbar buttons from 600dp wide) -->
     <item
-        android:id="@+id/force_resync"
+        android:id="@+id/start_selection"
+        android:title="@string/start_selection"
         android:visible="false"
-        android:title="@string/force_resync"
-        app:showAsAction="collapseActionView"/>
+        app:showAsAction="never" />
+
+    <!-- the files of every item the list shows; Select items, above, for some of them -->
+    <item
+        android:id="@+id/manage_attachments"
+        android:title="@string/manage_attachments"
+        android:visible="false"
+        app:showAsAction="never" />
 
 </menu>
